@@ -1,0 +1,15 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.getByRole("button", { name: "WebSocket", exact: true }).last().click().catch(()=>{});
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+await page.getByRole("button", { name: "Scripts", exact: true }).first().click();
+await page.waitForTimeout(400);
+const text = await page.locator("body").innerText();
+console.log(text.slice(text.indexOf("发送"), text.indexOf("本地模式")));
+console.log("cm", await page.locator(".cm-content").count());
+const checks = await page.locator('input[type="checkbox"]').evaluateAll(els=>els.map(e=>({checked:e.checked, parent:e.parentElement?.innerText})));
+console.log(checks);
+await page.screenshot({path:"shots/scripts-tab.png"});
+process.exit(0);

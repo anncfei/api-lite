@@ -1,0 +1,11 @@
+{
+  "plugins": {
+    "updater": {
+      "endpoints": ["http://127.0.0.1:5900/latest.json"],
+      "dangerousInsecureTransportProtocol": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

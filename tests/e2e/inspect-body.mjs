@@ -1,0 +1,12 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.getByRole("button", { name: "Body" }).first().click();
+await page.waitForTimeout(300);
+const text = await page.locator("body").innerText();
+console.log(text.slice(0, 2200));
+const buttons = await page.locator("button").evaluateAll(els => els.map(e => ({ text: (e.innerText||"").trim(), title: e.title, aria: e.getAttribute("aria-label"), cls: e.className })).filter(x => x.text || x.title || x.aria));
+console.log(JSON.stringify(buttons.slice(-36), null, 2));
+console.log("cm:", await page.locator(".cm-content").count());
+await page.screenshot({ path: "shots/body-tab.png" });
+process.exit(0);

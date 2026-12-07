@@ -1,0 +1,14 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.reload({ waitUntil: "domcontentloaded" });
+await page.waitForTimeout(1200);
+await page.getByText("WebSocket", { exact: true }).click();
+await page.waitForTimeout(400);
+await page.locator('input[placeholder="wss://example.com/socket"]').fill("ws://127.0.0.1:5902/ws");
+await page.getByRole("button", { name: "连接", exact: true }).click();
+await page.waitForTimeout(3000);
+const text = await page.locator("body").innerText();
+console.log(text.slice(text.indexOf("WebSocket 调试"), text.indexOf("本地模式")));
+await page.screenshot({ path: "shots/e2e-ws-fail.png" });
+process.exit(0);

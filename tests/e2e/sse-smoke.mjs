@@ -1,0 +1,13 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.keyboard.press("Control+T");
+await page.waitForTimeout(300);
+await page.locator("input").nth(2).fill("http://127.0.0.1:5901/sse");
+await page.getByRole("button", { name: "发送" }).click();
+await page.waitForTimeout(1500);
+const text = await page.locator("body").innerText();
+console.log(text.slice(text.indexOf("200"), text.indexOf("本地模式")));
+await page.screenshot({ path: "shots/e2e-sse.png" });
+console.log("SSE_DONE", text.includes("tick"));
+process.exit(0);

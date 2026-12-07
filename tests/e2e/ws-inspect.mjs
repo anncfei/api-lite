@@ -1,0 +1,13 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.getByText("WebSocket", { exact: true }).click();
+await page.waitForTimeout(500);
+const text = await page.locator("body").innerText();
+console.log(text.slice(0, 2200));
+const inputs = await page.locator("input, textarea").evaluateAll(els => els.map(e => ({ tag:e.tagName, placeholder:e.placeholder, value:e.value, cls:e.className })));
+console.log(JSON.stringify(inputs, null, 2));
+const buttons = await page.locator("button").evaluateAll(els => els.map(e => ({text:(e.innerText||"").trim(), title:e.title})).filter(x=>x.text||x.title));
+console.log(JSON.stringify(buttons.slice(-20), null, 2));
+await page.screenshot({ path: "shots/ws-panel.png" });
+process.exit(0);

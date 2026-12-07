@@ -1,0 +1,152 @@
+# ApiLite
+
+ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman 类），使用 **Rust + Tauri 2** 构建，安装包约 **6 MB**，安装后约 **23 MB**。界面为中文、深浅双主题，数据全部保存在本机。
+
+![ApiLite 主界面](shots/dev.png)
+
+## 功能
+
+- **HTTP**：GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS；Query、Headers、Raw/JSON/XML/HTML、URL Encoded、Form Data、Binary、GraphQL 请求体；Basic/Bearer/API Key 认证（OAuth2 客户端凭证/授权码列为 v0.2）。
+- **响应**：状态码/耗时/大小/HTTP 版本；Pretty/Raw/HTML 预览/Hex；响应头、Cookie、测试结果、重定向时间线；SSE 流式展示；下载临时文件；10 MB 展示上限（完整响应可保存）。
+- **WebSocket**：连接/断开、子协议、握手 Header、文本/二进制帧、Ping/Pong、消息历史。
+- **变量**：Global / Collection / Environment / Runtime 四级优先级，`{{var}}` 递归解析，动态变量（`$randomUUID`、`$timestamp` 等），secret 使用 Windows DPAPI 加密落库。
+- **脚本**：QuickJS 沙箱，Pre-request / Tests，`pm` API 子集 + Chai 断言；1.5 秒超时、64 MB 内存上限，禁止网络与 `require`。
+- **集合与历史**：集合/文件夹/请求树、环境管理、请求历史（上限 2000 条）、请求保存。
+- **导入导出**：cURL（PowerShell/cmd/bash 续行）、HAR、Postman v2.1；导出 Postman 集合与 cURL。
+- **代码生成**：cURL（bash/PowerShell）、JavaScript fetch、Python requests、Go net/http。
+- **网络**：代理、TLS 校验开关、HTTP/2、重定向控制、超时、取消、Cookie 持久化。
+- **桌面能力**：单实例、窗口状态记忆、开机自启、日志、备份/恢复、本地重置、更新检查与安装。
+- **UI**：命令面板（Ctrl+K）、快捷键、集合/历史搜索、可拖拽布局、SSE/WS 面板、设置页。
+
+## 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 桌面壳 | Tauri 2.13 |
+| 后端 | Rust 1.94、reqwest 0.13、tokio-tungstenite 0.30、rusqlite 0.43、rquickjs 0.15、windows-sys DPAPI |
+| 前端 | React 19、TypeScript 5.9、Vite 8、Tailwind CSS 4、Zustand、Radix UI、CodeMirror 6 |
+| 打包 | NSIS（currentUser）、Tauri Updater + minisign |
+
+## 环境要求
+
+- Windows 10/11 x64。
+- WebView2 Runtime（Windows 11 自带；Win10 缺失时安装包会引导下载）。
+- 开发：Node.js ≥ 22、Rust 1.94 MSVC、Visual Studio 2022 Build Tools（VCTools workload）、NSIS 3.13。
+
+本仓库不记录任何机器私有路径：工具链统一放在一个根目录下，构建脚本通过 `WORKSPACE` 环境变量定位它。下表用 `%WORKSPACE%` 指代该目录：
+
+| 工具 | 路径/变量 |
+| --- | --- |
+| Rustup | `RUSTUP_HOME=%WORKSPACE%\rustup` |
+| Cargo | `CARGO_HOME=%WORKSPACE%\cargo`，PATH 加 `%WORKSPACE%\cargo\bin` |
+| MSVC | `%WORKSPACE%\vs2022-buildtools`（`vcvars64.bat` 由脚本注入） |
+| NSIS | `NSIS_PATH=%WORKSPACE%\nsis` |
+| npm cache | `%WORKSPACE%\npm-cache` |
+| 更新私钥 | `%WORKSPACE%\tauri-keys\apilite.key` |
+
+首次构建前设置环境变量（示例目录，换成你自己的工具链根目录）：
+
+```powershell
+setx WORKSPACE "C:\toolchain"
+```
+
+`scripts/with-msvc.ps1` 未检测到 `WORKSPACE` 时会直接报错，不会悄悄用某个默认路径。
+
+> Windows SDK 仍可能位于 `C:\Program Files (x86)\Windows Kits\10`，这是 Visual Studio 共享路径无法完全控制的残留。
+
+## 开发
+
+```powershell
+npm install
+npm run dev          # Vite 1420 + Tauri 窗口
+npm run typecheck
+npm run test:web     # Vitest
+npm run test:rust    # cargo test（脚本会注入 MSVC 环境）
+```
+
+`scripts/with-msvc.ps1` 负责：
+
+1. 设置 `RUSTUP_HOME` / `CARGO_HOME` / `NSIS_PATH` / `TEMP`。
+2. 调用 `%WORKSPACE%\vs2022-buildtools\VC\Auxiliary\Build\vcvars64.bat`。
+3. 执行传入命令，避免 `link.exe` 不在 PATH 的问题。
+
+## 构建与安装
+
+```powershell
+npm run build
+# 产物：src-tauri/target/release/bundle/nsis/ApiLite_<version>_x64-setup.exe
+# 更新签名：同名 .sig
+```
+
+安装包为 per-user 安装，默认目录 `%LOCALAPPDATA%\ApiLite`，无需管理员权限；卸载保留用户数据。安装包未做 Windows Authenticode 签名，首次运行可能出现 SmartScreen 提示，选择“更多信息 → 仍要运行”。
+
+### 当前交付
+
+- 安装包：[release/ApiLite_0.1.1_x64-setup.exe](release/ApiLite_0.1.1_x64-setup.exe)（6.05 MiB）
+- 签名：[release/ApiLite_0.1.1_x64-setup.exe.sig](release/ApiLite_0.1.1_x64-setup.exe.sig)
+- SHA-256：`3EDE9917926D134965714F85201C8CFA92B4676CA1CA0D45E3F5EBC721AAF0BD`
+- 已验证：0.1.0 → 0.1.1 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.1.1。
+
+## 更新发布
+
+```powershell
+# 1. 修改 package.json / src-tauri/tauri.conf.json 版本号与 CHANGELOG.md
+# 2. 构建并生成本地 feed
+npm run release
+# 3. 启动本地更新服务（默认 127.0.0.1:5900）
+npm run update:server
+```
+
+`npm run release -SkipBuild` 可只把已有安装包写入 `release/feed`。`latest.json` 的 `signature` 是 `.sig` 文件内容，不是 URL。生产环境把 `APILITE_UPDATE_BASE_URL` 设为 HTTPS 地址，并替换 `tauri.conf.json` 的 `plugins.updater.endpoints`；本地 HTTP 测试配置在 `src-tauri/tauri.test.conf.json`。
+
+详细说明见 [docs/updates.md](docs/updates.md)。
+
+## 数据与日志
+
+| 内容 | 路径 |
+| --- | --- |
+| 数据库 | `%APPDATA%\ApiLite\apilite.db`（开发为 `ApiLite-dev`） |
+| 备份 | `%APPDATA%\ApiLite\backups\` |
+| Cookie | `%APPDATA%\ApiLite\cookies.json` |
+| 日志 | `%APPDATA%\ApiLite\logs\` |
+| 响应临时文件 | `%TEMP%\ApiLite\` |
+
+更新前会自动 `VACUUM INTO` 备份数据库；设置页可手动备份/恢复/打开目录。
+
+## 测试
+
+```powershell
+npm run test:web       # 10 个前端单测（curl/variables/codegen）
+npm run test:rust      # 7 个 Rust 单测（HTTP/WS/脚本/DPAPI）
+# 另开一个带 CDP 的 app：
+#   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
+npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
+```
+
+E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，验证 HTTP 与 WebSocket 收发。
+
+## 已知限制
+
+- **更新为完整安装包**：Tauri Updater 不做 blockmap/字节级差分；当前安装包约 6 MB，升级会下载完整包。若需要字节级增量，需额外的自定义补丁/替换进程方案（未实现）。
+- 未签名安装包会触发 SmartScreen；生产发布建议配置 Authenticode。
+- 仅 Windows x64。
+- 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
+- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3、Runner 尚未实现。
+- 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
+
+## 目录
+
+```
+src/                     React 前端
+  components/            界面组件
+  lib/                   请求构建、导入导出、代码生成、IPC
+  store.ts               Zustand 状态
+src-tauri/               Rust 后端
+  src/                   HTTP/WS/脚本/DB/命令
+  tauri.conf.json        应用与打包配置
+  tauri.test.conf.json   本地更新测试覆盖
+scripts/                 开发/构建/发布/更新服务
+tests/e2e/               真实窗口 E2E
+docs/                    更新与架构说明
+shots/                   README 主界面截图（其余为 E2E 运行产物，不入库）
+```

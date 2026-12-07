@@ -1,0 +1,24 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+release/
+*.obj
+*.exe
+*.msi
+*.pdb
+.env
+.env.*
+*.log
+*.key
+*.pem
+.DS_Store
+Thumbs.db
+
+# e2e test screenshots (generated at runtime); only the README hero image is tracked
+shots/*
+!shots/dev.png
+
+# IDE
+.idea/
+*.iml

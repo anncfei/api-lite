@@ -1,0 +1,170 @@
+import { useEffect } from "react";
+import { Toaster } from "sonner";
+import { Wifi, Command } from "lucide-react";
+import { useAppStore } from "./store";
+import { Sidebar } from "./components/Sidebar";
+import { TabBar } from "./components/TabBar";
+import { RequestPanel } from "./components/RequestPanel";
+import { ImportDialog } from "./components/ImportDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { EnvironmentDialog } from "./components/EnvironmentDialog";
+import { CodeDialog } from "./components/CodeDialog";
+import { CommandPalette } from "./components/CommandPalette";
+import { WsPanel } from "./components/WsPanel";
+
+export default function App() {
+  const bootstrapped = useAppStore((state) => state.bootstrapped);
+  const bootError = useAppStore((state) => state.bootError);
+  const settings = useAppStore((state) => state.settings);
+  const info = useAppStore((state) => state.info);
+  const init = useAppStore((state) => state.init);
+  const setCommandOpen = useAppStore((state) => state.setCommandOpen);
+  const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
+  const setWsOpen = useAppStore((state) => state.setWsOpen);
+  const saveActive = useAppStore((state) => state.saveActive);
+  const sendActive = useAppStore((state) => state.sendActive);
+  const newRequest = useAppStore((state) => state.newRequest);
+  const closeTab = useAppStore((state) => state.closeTab);
+  const activeTabId = useAppStore((state) => state.activeTabId);
+  const tabs = useAppStore((state) => state.tabs);
+  const bootstrappedRef = useAppStore((state) => state.bootstrapped);
+
+  useEffect(() => {
+    void init();
+  }, [init]);
+
+  useEffect(() => {
+    const theme = String(settings.theme ?? "dark");
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const apply = () => {
+      const light = theme === "light" || (theme === "system" && media.matches);
+      document.documentElement.classList.toggle("light", light);
+      document.documentElement.classList.toggle("compact", Boolean(settings.compact));
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [settings.theme, settings.compact]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod) return;
+      if (event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCommandOpen(true);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        void sendActive();
+      } else if (event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveActive();
+      } else if (event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        newRequest();
+      } else if (event.key.toLowerCase() === "w") {
+        if (activeTabId) {
+          event.preventDefault();
+          closeTab(activeTabId);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setCommandOpen, sendActive, saveActive, newRequest, activeTabId, closeTab]);
+
+  useEffect(() => {
+    if (!bootstrappedRef || settings.autoCheckUpdates === false) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const { check } = await import("@tauri-apps/plugin-updater");
+          const update = await check();
+          if (!cancelled && update) {
+            const toast = (await import("sonner")).toast;
+            toast(`发现新版本 v${update.version}`, {
+              description: "可在设置 → 更新中下载安装，升级会保留本地数据。",
+              duration: 8000,
+              action: { label: "查看", onClick: () => setSettingsOpen(true) },
+            });
+          }
+        } catch {
+          // 开发模式或离线时静默
+        }
+      })();
+    }, 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [bootstrappedRef, settings.autoCheckUpdates, setSettingsOpen]);
+
+  if (!bootstrapped) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-[var(--bg)]">
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-300 to-emerald-600 text-2xl font-black text-emerald-950 shadow-[0_10px_40px_rgba(52,211,153,0.25)]">
+          A
+        </div>
+        <div className="text-[12px] text-[var(--text-soft)]">正在加载 ApiLite…</div>
+        <div className="h-0.5 w-36 overflow-hidden rounded bg-[var(--panel-3)]">
+          <div className="h-full w-1/2 animate-pulse rounded bg-[var(--accent)]" />
+        </div>
+      </div>
+    );
+  }
+
+  if (bootError) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[var(--bg)] px-6 text-center">
+        <div className="text-sm font-medium text-[var(--danger)]">ApiLite 启动失败</div>
+        <div className="max-w-lg rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4 py-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-soft)]">{bootError}</div>
+        <button className="btn btn-primary" onClick={() => window.location.reload()}>
+          重新加载
+        </button>
+        <div className="text-[10px] text-[var(--text-faint)]">数据目录：{info?.dataDir ?? "—"}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <div className="w-[276px] shrink-0 border-r border-[var(--border)]">
+        <Sidebar />
+      </div>
+      <main className="flex min-w-0 flex-1 flex-col">
+        <TabBar />
+        <div className="min-h-0 flex-1">
+          <RequestPanel />
+        </div>
+        <div className="flex h-[24px] shrink-0 items-center gap-3 border-t border-[var(--border)] bg-[var(--panel-2)] px-3 text-[9px] text-[var(--text-faint)]">
+          <span className="flex items-center gap-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> 本地模式
+          </span>
+          <span>v{info?.version ?? "0.1.0"}</span>
+          <span className="text-[var(--border-strong)]">|</span>
+          <span>{tabs.length} 个标签</span>
+          <div className="ml-auto flex items-center gap-2">
+            <button className="flex items-center gap-1 hover:text-[var(--text-soft)]" onClick={() => setWsOpen(true)}>
+              <Wifi size={10} /> WebSocket
+            </button>
+            <button className="flex items-center gap-1 hover:text-[var(--text-soft)]" onClick={() => setCommandOpen(true)}>
+              <Command size={10} /> K
+            </button>
+            <button className="hover:text-[var(--text-soft)]" onClick={() => setSettingsOpen(true)}>
+              设置
+            </button>
+          </div>
+        </div>
+      </main>
+
+      <ImportDialog />
+      <SettingsDialog />
+      <EnvironmentDialog />
+      <CodeDialog />
+      <WsPanel />
+      <CommandPalette />
+      <Toaster theme="dark" position="bottom-right" closeButton toastOptions={{ className: "sonner-toast" }} />
+    </div>
+  );
+}

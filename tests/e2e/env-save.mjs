@@ -1,0 +1,17 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.getByRole("button", { name: "添加变量" }).click();
+await page.waitForTimeout(200);
+const keys = page.locator('input[placeholder="baseUrl"]');
+const vals = page.locator('input[placeholder="{{value}}"]');
+console.log("rows", await keys.count(), await vals.count());
+await keys.last().fill("token");
+await vals.last().fill("secret123");
+const checks = page.locator('input[type="checkbox"]');
+await checks.last().check();
+await page.getByRole("button", { name: "保存", exact: true }).click();
+await page.waitForTimeout(1500);
+console.log((await page.locator("body").innerText()).slice(-500));
+await page.screenshot({path:"shots/env-secret.png"});
+process.exit(0);

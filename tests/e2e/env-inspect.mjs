@@ -1,0 +1,13 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+await page.locator('button[title="管理环境"]').click();
+await page.waitForTimeout(500);
+const text = await page.locator("body").innerText();
+console.log(text.slice(-1800));
+const inputs = await page.locator("input").evaluateAll(els=>els.map(e=>({ph:e.placeholder,val:e.value,type:e.type,cls:e.className})));
+console.log(JSON.stringify(inputs,null,2));
+await page.screenshot({path:"shots/env-dialog.png"});
+process.exit(0);

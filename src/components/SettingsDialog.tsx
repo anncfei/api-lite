@@ -1,0 +1,353 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { CheckCircle2, Database, DownloadCloud, FolderOpen, Info, RefreshCw, Settings2, ShieldAlert, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { useAppStore } from "../store";
+import { backend, errorMessage } from "../lib/ipc";
+import { formatBytes, formatDateTime } from "../lib/utils";
+import { Modal } from "./Modal";
+
+type Section = "general" | "network" | "data" | "updates" | "about";
+
+type AvailableUpdate = {
+  version: string;
+  date?: string;
+  body?: string;
+  downloadAndInstall: (
+    callback?: (event: {
+      event: string;
+      data?: { contentLength?: number; chunkLength?: number };
+    }) => void,
+  ) => Promise<void>;
+};
+
+const sections: Array<{ value: Section; label: string; icon: typeof Settings2 }> = [
+  { value: "general", label: "通用", icon: Settings2 },
+  { value: "network", label: "网络", icon: ShieldAlert },
+  { value: "data", label: "数据", icon: Database },
+  { value: "updates", label: "更新", icon: DownloadCloud },
+  { value: "about", label: "关于", icon: Info },
+];
+
+export function SettingsDialog() {
+  const open = useAppStore((state) => state.settingsOpen);
+  const setOpen = useAppStore((state) => state.setSettingsOpen);
+  const settings = useAppStore((state) => state.settings);
+  const info = useAppStore((state) => state.info);
+  const backups = useAppStore((state) => state.backups);
+  const updateSettings = useAppStore((state) => state.updateSettings);
+  const loadBackups = useAppStore((state) => state.loadBackups);
+  const createBackup = useAppStore((state) => state.createBackup);
+  const restoreBackup = useAppStore((state) => state.restoreBackup);
+  const resetData = useAppStore((state) => state.resetData);
+  const [section, setSection] = useState<Section>("general");
+  const [available, setAvailable] = useState<AvailableUpdate | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [progress, setProgress] = useState<string>("");
+
+  useEffect(() => {
+    if (open) void loadBackups();
+  }, [open, loadBackups]);
+
+  const patch = (key: string, value: unknown) => void updateSettings(key, value);
+
+  if (!open) return null;
+
+  return (
+    <Modal onClose={() => setOpen(false)} title="设置" subtitle="本地优先，所有数据保存在你的电脑上" width="max-w-4xl">
+      <div className="flex min-h-[480px] gap-4">
+        <div className="w-[160px] shrink-0 border-r border-[var(--border)] pr-3">
+          {sections.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.value}
+                className={`mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] ${section === item.value ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-soft)] hover:bg-[var(--panel-2)]"}`}
+                onClick={() => setSection(item.value)}
+              >
+                <Icon size={13} /> {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="min-w-0 flex-1 overflow-auto scroll-thin pr-1">
+          {section === "general" ? (
+            <div className="space-y-4">
+              <Group title="外观">
+                <Row label="主题">
+                  <select className="select w-40" value={String(settings.theme ?? "dark")} onChange={(event) => patch("theme", event.target.value)}>
+                    <option value="dark">深色</option>
+                    <option value="light">浅色</option>
+                    <option value="system">跟随系统</option>
+                  </select>
+                </Row>
+                <Row label="响应区字体大小">
+                  <select className="select w-40" value={String(settings.fontSize ?? "12")} onChange={(event) => patch("fontSize", event.target.value)}>
+                    <option value="11">小</option>
+                    <option value="12">中</option>
+                    <option value="13">大</option>
+                  </select>
+                </Row>
+                <Row label="紧凑模式">
+                  <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.compact)} onChange={(event) => patch("compact", event.target.checked)} />
+                </Row>
+              </Group>
+              <Group title="启动">
+                <Row label="启动时自动检查更新">
+                  <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.autoCheckUpdates ?? true)} onChange={(event) => patch("autoCheckUpdates", event.target.checked)} />
+                </Row>
+                <Row label="开机自启动">
+                  <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.autoStart)} onChange={(event) => patch("autoStart", event.target.checked)} />
+                </Row>
+              </Group>
+            </div>
+          ) : null}
+
+          {section === "network" ? (
+            <div className="space-y-4">
+              <Group title="默认请求设置">
+                <Row label="请求超时（秒）">
+                  <input className="input w-32" type="number" min={1} max={600} value={Number(settings.defaultTimeoutSec ?? 30)} onChange={(event) => patch("defaultTimeoutSec", Number(event.target.value) || 30)} />
+                </Row>
+                <Row label="连接超时（秒）">
+                  <input className="input w-32" type="number" min={1} max={120} value={Number(settings.defaultConnectTimeoutSec ?? 10)} onChange={(event) => patch("defaultConnectTimeoutSec", Number(event.target.value) || 10)} />
+                </Row>
+                <Row label="校验 TLS 证书">
+                  <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.defaultVerifyTls ?? true)} onChange={(event) => patch("defaultVerifyTls", event.target.checked)} />
+                </Row>
+                <Row label="默认 User-Agent">
+                  <input className="input w-72 font-mono text-[10.5px]" value={String(settings.userAgent ?? "")} onChange={(event) => patch("userAgent", event.target.value)} placeholder="ApiLite/0.1.0" />
+                </Row>
+              </Group>
+              <Group title="代理">
+                <Row label="HTTP / SOCKS5 代理">
+                  <input className="input w-72 font-mono text-[10.5px]" value={String(settings.proxy ?? "")} onChange={(event) => patch("proxy", event.target.value)} placeholder="http://127.0.0.1:7890" />
+                </Row>
+                <p className="px-1 text-[10px] leading-relaxed text-[var(--text-faint)]">代理用于所有未单独覆盖的 HTTP 请求。WebSocket 代理计划在后续版本支持。</p>
+              </Group>
+            </div>
+          ) : null}
+
+          {section === "data" ? (
+            <div className="space-y-4">
+              <Group title="数据位置">
+                <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--panel-2)] px-3 py-2 font-mono text-[10px] text-[var(--text-soft)]">
+                  <div>数据目录：{info?.dataDir ?? "—"}</div>
+                  <div>数据库：{info?.dbPath ?? "—"}</div>
+                  <div>备份目录：{info?.backupsDir ?? "—"}</div>
+                </div>
+                <div className="flex gap-2">
+                  <button className="btn btn-outline h-7" onClick={() => void backend.openFolder("data")}>
+                    <FolderOpen size={12} /> 打开数据目录
+                  </button>
+                  <button className="btn btn-outline h-7" onClick={() => void backend.openFolder("logs")}>
+                    <FolderOpen size={12} /> 打开日志目录
+                  </button>
+                </div>
+              </Group>
+
+              <Group title="备份">
+                <div className="mb-2 flex items-center gap-2">
+                  <button className="btn btn-outline h-7" onClick={() => void createBackup()}>
+                    <Database size={12} /> 立即备份
+                  </button>
+                  <button className="btn btn-ghost h-7" onClick={() => void loadBackups()}>
+                    <RefreshCw size={12} /> 刷新
+                  </button>
+                </div>
+                <div className="max-h-[180px] overflow-auto scroll-thin rounded-md border border-[var(--border)]">
+                  {backups.map((backup) => (
+                    <div key={backup.path} className="flex items-center gap-2 border-b border-[var(--border)]/60 px-2.5 py-1.5 last:border-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-[10px] text-[var(--text-soft)]">{backup.name}</div>
+                        <div className="text-[9px] text-[var(--text-faint)]">{formatBytes(backup.size)} · {formatDateTime(backup.modified ?? "")}</div>
+                      </div>
+                      <button
+                        className="btn h-6 px-2 text-[9.5px]"
+                        onClick={() => {
+                          if (window.confirm("恢复此备份？当前数据库会自动备份，然后应用重启。")) void restoreBackup(backup.name);
+                        }}
+                      >
+                        恢复
+                      </button>
+                    </div>
+                  ))}
+                  {!backups.length ? <div className="px-3 py-3 text-[10px] text-[var(--text-faint)]">暂无备份</div> : null}
+                </div>
+              </Group>
+
+              <Group title="危险操作">
+                <div className="flex items-start justify-between gap-4 rounded-md border border-[var(--danger)]/25 bg-[var(--danger)]/5 px-3 py-2">
+                  <div>
+                    <div className="text-[11px] text-[var(--text)]">清空本地数据</div>
+                    <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--text-faint)]">删除数据库、备份与临时响应文件。应用会重启并恢复示例数据。</div>
+                  </div>
+                  <button
+                    className="btn h-7 shrink-0 border border-[var(--danger)]/30 text-[var(--danger)]"
+                    onClick={() => {
+                      if (window.confirm("确定清空所有本地数据？此操作不可撤销。")) void resetData();
+                    }}
+                  >
+                    <Trash2 size={12} /> 清空
+                  </button>
+                </div>
+              </Group>
+            </div>
+          ) : null}
+
+          {section === "updates" ? (
+            <div className="space-y-4">
+              <Group title="版本">
+                <Row label="当前版本">
+                  <span className="font-mono text-[11px] text-[var(--text-soft)]">v{info?.version ?? "0.1.0"}</span>
+                </Row>
+                <Row label="自动检查">
+                  <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.autoCheckUpdates ?? true)} onChange={(event) => patch("autoCheckUpdates", event.target.checked)} />
+                </Row>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    className="btn btn-primary h-7"
+                    disabled={checking || installing}
+                    onClick={async () => {
+                      setChecking(true);
+                      try {
+                        const { check } = await import("@tauri-apps/plugin-updater");
+                        const update = await check();
+                        if (update) {
+                          setAvailable(update as unknown as AvailableUpdate);
+                          toast.success(`发现新版本 v${update.version}`, {
+                            description: "可以下载并安装，安装前会自动备份数据库。",
+                          });
+                        } else {
+                          setAvailable(null);
+                          toast.success("已是最新版本");
+                        }
+                      } catch (error) {
+                        toast.error("检查更新失败", { description: errorMessage(error) });
+                      } finally {
+                        setChecking(false);
+                      }
+                    }}
+                  >
+                    <RefreshCw size={12} className={checking ? "animate-spin" : ""} />
+                    {checking ? "检查中…" : "检查更新"}
+                  </button>
+                  <span className="text-[10px] text-[var(--text-faint)]">更新源在构建时配置，使用签名校验。</span>
+                </div>
+                {available ? (
+                  <div className="mt-3 rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/5 px-3 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11.5px] font-semibold text-[var(--text)]">
+                          新版本 v{available.version}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[var(--text-faint)]">
+                          {available.date ? `发布于 ${formatDateTime(available.date)}` : "已通过签名校验的更新包"}
+                        </div>
+                      </div>
+                      <button
+                        className="btn btn-primary h-7 shrink-0"
+                        disabled={installing}
+                        onClick={async () => {
+                          setInstalling(true);
+                          setProgress("准备备份…");
+                          try {
+                            await createBackup();
+                            setProgress("正在下载更新…");
+                            await available.downloadAndInstall((event) => {
+                              if (event.event === "Started") {
+                                setProgress(
+                                  event.data?.contentLength
+                                    ? `开始下载 · ${formatBytes(event.data.contentLength)}`
+                                    : "开始下载…",
+                                );
+                              } else if (event.event === "Progress") {
+                                const total = event.data?.contentLength ?? 0;
+                                const chunk = event.data?.chunkLength ?? 0;
+                                setProgress(
+                                  total > 0
+                                    ? `正在下载 ${Math.min(100, Math.round((chunk / total) * 100))}%`
+                                    : "正在下载…",
+                                );
+                              } else if (event.event === "Finished") {
+                                setProgress("下载完成，正在安装…");
+                              }
+                            });
+                            toast.success("更新已安装，正在重启…");
+                            const { relaunch } = await import("@tauri-apps/plugin-process");
+                            await relaunch();
+                          } catch (error) {
+                            setInstalling(false);
+                            setProgress("");
+                            toast.error("安装更新失败", { description: errorMessage(error) });
+                          }
+                        }}
+                      >
+                        <DownloadCloud size={12} /> {installing ? "安装中…" : "下载并安装"}
+                      </button>
+                    </div>
+                    {available.body ? (
+                      <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-[var(--text-soft)]">
+                        {available.body}
+                      </pre>
+                    ) : null}
+                    {installing && progress ? (
+                      <div className="mt-2 text-[10px] text-[var(--accent)]">{progress}</div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </Group>
+              <Group title="安装方式">
+                <div className="flex items-start gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[10.5px] leading-relaxed text-[var(--text-soft)]">
+                  <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-400" />
+                  使用 NSIS 用户级安装，无需管理员权限。升级会保留集合、环境、历史与设置；升级前自动备份数据库。
+                </div>
+              </Group>
+              <Group title="更新密钥">
+                <p className="px-1 text-[10px] leading-relaxed text-[var(--text-faint)]">
+                  Tauri 要求更新包使用 minisign 签名。发布时由私钥签名，应用用内置公钥校验。私钥仅保存在发布机器。
+                </p>
+              </Group>
+            </div>
+          ) : null}
+
+          {section === "about" ? (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 rounded-lg border border-[var(--border)] bg-[var(--panel-2)] px-4 py-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent)]/15 font-mono text-lg font-bold text-[var(--accent)]">A</div>
+                <div>
+                  <div className="text-[13px] font-semibold text-[var(--text)]">ApiLite</div>
+                  <div className="text-[10.5px] text-[var(--text-faint)]">本地优先的 API 调用工具 · v{info?.version ?? "0.1.0"}</div>
+                  <div className="mt-1 font-mono text-[9.5px] text-[var(--text-faint)]">{info?.platform} {info?.arch} · Rust + Tauri + React</div>
+                </div>
+              </div>
+              <div className="rounded-md border border-[var(--border)] px-3 py-2 text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+                <p>HTTP 引擎：reqwest · 脚本：QuickJS · 存储：SQLite · 更新：Tauri Updater + minisign。</p>
+                <p className="mt-1">所有请求从本机直接发出；不经过任何中转服务器。敏感环境变量使用 Windows DPAPI 加密。</p>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section>
+      <h3 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)]">{title}</h3>
+      <div className="space-y-2">{children}</div>
+    </section>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-md px-1 py-1">
+      <span className="text-[11px] text-[var(--text-soft)]">{label}</span>
+      {children}
+    </div>
+  );
+}

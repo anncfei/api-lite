@@ -1,0 +1,104 @@
+export interface VariableScopes {
+  runtime?: Record<string, string>;
+  env?: Record<string, string>;
+  collection?: Record<string, string>;
+  globals?: Record<string, string>;
+}
+
+export interface VariableOwner {
+  name: string;
+  value: string;
+  source: "runtime" | "env" | "collection" | "global";
+  secret?: boolean;
+}
+
+const dynamicVariables: Record<string, () => string> = {
+  $guid: () => crypto.randomUUID(),
+  $randomUUID: () => crypto.randomUUID(),
+  $timestamp: () => String(Math.floor(Date.now() / 1000)),
+  $isoTimestamp: () => new Date().toISOString(),
+  $randomInt: () => String(Math.floor(Math.random() * 1000)),
+  $randomAlphaNumeric: () => {
+    const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+    return Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+  },
+  $randomBoolean: () => (Math.random() > 0.5 ? "true" : "false"),
+  $randomEmail: () => `test_${Math.random().toString(36).slice(2, 8)}@example.com`,
+  $randomFirstName: () => ["Alex", "Jordan", "Taylor", "Morgan", "Casey"][Math.floor(Math.random() * 5)],
+  $randomLastName: () => ["Lee", "Chen", "Smith", "Wang", "Garcia"][Math.floor(Math.random() * 5)],
+  $randomCity: () => ["Shanghai", "Beijing", "Shenzhen", "Hangzhou", "Chengdu"][Math.floor(Math.random() * 5)],
+  $randomCountry: () => ["China", "Japan", "Germany", "Canada", "Brazil"][Math.floor(Math.random() * 5)],
+  $randomPhoneNumber: () => `1${Math.floor(3 + Math.random() * 6)}${String(Math.floor(Math.random() * 1e9)).padStart(9, "0")}`,
+};
+
+export function variableMap(scopes: VariableScopes): Record<string, string> {
+  return {
+    ...(scopes.globals ?? {}),
+    ...(scopes.collection ?? {}),
+    ...(scopes.env ?? {}),
+    ...(scopes.runtime ?? {}),
+  };
+}
+
+export function variableOwners(scopes: VariableScopes): VariableOwner[] {
+  const result: VariableOwner[] = [];
+  for (const [name, value] of Object.entries(scopes.globals ?? {})) {
+    result.push({ name, value, source: "global" });
+  }
+  for (const [name, value] of Object.entries(scopes.collection ?? {})) {
+    result.push({ name, value, source: "collection" });
+  }
+  for (const [name, value] of Object.entries(scopes.env ?? {})) {
+    result.push({ name, value, source: "env" });
+  }
+  for (const [name, value] of Object.entries(scopes.runtime ?? {})) {
+    result.push({ name, value, source: "runtime" });
+  }
+  return result;
+}
+
+export function resolveVariables(input: string, scopes: VariableScopes, depth = 0): string {
+  if (!input || depth > 10) return input;
+  const map = variableMap(scopes);
+  let changed = false;
+  const replaced = input.replace(/\{\{\s*([^{}\s]+)\s*\}\}/g, (match, rawName: string) => {
+    const name = rawName.trim();
+    if (Object.prototype.hasOwnProperty.call(map, name)) {
+      changed = true;
+      const value = map[name];
+      return value == null ? "" : String(value);
+    }
+    const dynamic = dynamicVariables[name];
+    if (dynamic) {
+      changed = true;
+      return dynamic();
+    }
+    return match;
+  });
+  return changed ? resolveVariables(replaced, scopes, depth + 1) : replaced;
+}
+
+export function resolveObject<T>(value: T, scopes: VariableScopes): T {
+  if (typeof value === "string") return resolveVariables(value, scopes) as T;
+  if (Array.isArray(value)) return value.map((item) => resolveObject(item, scopes)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = resolveObject(item, scopes);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function referencedVariables(input: string): string[] {
+  const names = new Set<string>();
+  for (const match of input.matchAll(/\{\{\s*([^{}\s]+)\s*\}\}/g)) names.add(match[1]);
+  return [...names];
+}
+
+export function maskSecret(value: string): string {
+  if (!value) return "";
+  if (value.length <= 6) return "••••••";
+  return `${value.slice(0, 2)}••••••${value.slice(-2)}`;
+}

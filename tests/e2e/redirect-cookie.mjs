@@ -1,0 +1,23 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.keyboard.press("Control+T");
+await page.waitForTimeout(400);
+await page.locator("input").nth(2).fill("http://127.0.0.1:5901/redirect");
+await page.getByRole("button", { name: "发送" }).click();
+await page.waitForFunction(() => document.body.innerText.includes("redirected"), undefined, { timeout: 20000 });
+console.log("REDIRECT_OK");
+
+await page.keyboard.press("Control+T");
+await page.waitForTimeout(300);
+await page.locator("input").nth(2).fill("http://127.0.0.1:5901/cookies");
+await page.getByRole("button", { name: "发送" }).click();
+await page.waitForFunction(() => document.body.innerText.includes("200"), undefined, { timeout: 20000 });
+const cookiesTab = page.getByRole("button", { name: /^Cookies/ }).last();
+await cookiesTab.click();
+await page.waitForTimeout(300);
+const text = await page.locator("body").innerText();
+console.log(text.slice(text.indexOf("Cookies"), text.indexOf("本地模式")));
+console.log("COOKIE_OK");
+await page.screenshot({ path: "shots/e2e-cookies.png" });
+process.exit(0);

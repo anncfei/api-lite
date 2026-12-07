@@ -1,0 +1,134 @@
+# 架构说明
+
+## 总览
+
+```
+┌───────────────────────────── Windows WebView2 ─────────────────────────────┐
+│ React 19 + TypeScript + Vite 8 + Tailwind 4                                 │
+│  Zustand store ── IPC (invoke/Channel) ── CodeMirror / Radix / sonner        │
+└───────────────────────────────┬─────────────────────────────────────────────┘
+                                │ Tauri commands / events
+┌───────────────────────────────▼─────────────────────────────────────────────┐
+│ Rust (Tauri 2.13)                                                           │
+│  commands.rs  ──  http.rs (reqwest)   ws.rs (tokio-tungstenite)             │
+│       │            │                       │                                │
+│       │            └── cookies / scripts.rs (rquickjs)                      │
+│       ├── db.rs (rusqlite) ── crypto.rs (DPAPI)                             │
+│       ├── state.rs / paths.rs                                              │
+│       └── updater / single-instance / window-state / autostart              │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+不使用本地 HTTP 服务，前后端通过 Tauri IPC 通信，避免端口占用和 localhost 攻击面。流式响应使用 Tauri `Channel<T>`。
+
+## 进程与线程
+
+- Tauri 主进程持有 `AppState`（`DataPaths`、`Db`、`HttpManager`、`WsManager`、版本）。
+- HTTP 请求在 Tokio 异步任务中执行，`CancellationToken` 支持取消；响应块通过 Channel 推给前端。
+- WebSocket 每条连接一个 Tokio 任务；事件通过 Channel 推送。
+- QuickJS 脚本运行在 `tauri::async_runtime::spawn_blocking` 中，因为 `rquickjs::Runtime` 不是 `Send`；每次执行新建 Runtime/Context，禁止 `require`/网络，1.5 秒中断 + 64 MB 内存上限。
+- SQLite 连接包在 `Arc<Mutex<Connection>>` 中；WAL 模式，退出时 checkpoint，更新前 `VACUUM INTO` 备份。
+
+## 前端结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/types.ts` | 与 Rust Serde 对齐的 camelCase 类型 |
+| `src/lib/ipc.ts` | 所有 Tauri invoke 封装、Channel 订阅 |
+| `src/lib/request.ts` | 把 `RequestDoc` + 变量/环境构建成扁平 `SendArgs`；URL/鉴权/body 预览 |
+| `src/lib/variables.ts` | 四级变量优先级、递归解析、动态变量 |
+| `src/store.ts` | Zustand 应用状态、发送流程、流式事件归并 |
+| `src/lib/curl.ts` / `har.ts` / `postman.ts` | 导入解析 |
+| `src/lib/codegen.ts` | cURL/fetch/Python/Go 代码生成 |
+| `src/components/*` | 布局、请求编辑器、响应面板、SSE/WS、设置、导入、命令面板 |
+
+## 后端模块
+
+| 文件 | 职责 |
+| --- | --- |
+| `src-tauri/src/lib.rs` | Builder、插件、setup、命令注册、退出清理 |
+| `commands.rs` | IPC 命令边界；校验参数、调用服务 |
+| `http.rs` | 请求构建、重定向、Cookie、流式响应、10MB 展示/300MB 硬上限、临时文件、脚本与历史 |
+| `ws.rs` | WebSocket 连接管理、帧收发、Ping/Pong、关闭 |
+| `scripts.rs` | QuickJS 沙箱、`pm` API、Chai、断言结果 |
+| `db.rs` | 表结构、CRUD、设置、历史、备份/恢复/重置 |
+| `crypto.rs` | Windows DPAPI `CryptProtectData`/`CryptUnprotectData`，`dpapi:` 前缀 + base64 |
+| `models.rs` | 请求/响应/事件/脚本数据的 Serde 模型 |
+| `paths.rs` | `%APPDATA%\ApiLite`（开发 `ApiLite-dev`）、临时/日志/备份/恢复标记 |
+| `state.rs` | 共享状态 |
+| `error.rs` | 统一错误序列化 |
+
+## IPC 契约
+
+命令参数统一使用 Tauri 的 camelCase 映射；Rust 端命令参数名与前端 `invoke` 的 key 必须一致。
+
+关键命令：
+
+```
+app_info
+collection_list / collection_save(data) / collection_delete
+request_list / request_save(data) / request_delete
+environment_list / environment_save(data) / environment_delete
+settings_get / settings_set(patch)
+history_list(query) / history_delete / history_clear
+http_send(args, channel) / http_cancel
+ws_connect(args, channel) / ws_send / ws_close
+script_run(args)
+backup_list / backup_restore(name) / backup_create / data_reset
+open_folder(kind) / reveal_file(path) / app_restart / app_quit
+```
+
+`SendArgs` 是扁平结构（不是嵌套 request）：
+
+```ts
+{
+  id, method, url,
+  headers: [{ key, value }],
+  body: { mode, content, contentType, language, fields, form, path, query, variables },
+  options: HttpOptions,
+  scripts?: { preRequest, tests },
+  variables, envVars, collectionVars, globalVars,
+  requestSnapshot, saveHistory
+}
+```
+
+`HttpEvent` 为 tagged enum：`started`、`chunk`、`done`、`error`。`done` 包含 status/headers/body/tempPath/tests/runtime 变量。
+
+## 数据模型
+
+```sql
+collections(id, name, description, variables_json, auth_json, created_at, updated_at)
+requests(id, collection_id, folder, name, method, url, params_json, headers_json,
+         body_json, auth_json, scripts_json, settings_json, created_at, updated_at)
+environments(id, name, variables_json, created_at, updated_at)
+history(id, method, url, status, duration_ms, request_json, response_json, created_at)
+settings(key, value_json)
+```
+
+- `environments.variables_json` 中 `secret=true` 的值在落库前用 DPAPI 加密，读取时解密。
+- 历史最多 2000 条，发送成功/失败后写入。
+- `PRAGMA user_version` 预留迁移；当前 v1。
+
+## 安全
+
+- Tauri `capabilities/default.json` 只开放必要插件权限；CSP 与 `devCsp` 分离。
+- WebView 禁用 Node 集成；外部链接通过 opener 打开，Rust 侧维护导航白名单。
+- SQL 全部参数化；备份路径做 `..` 穿越检查。
+- 脚本沙箱无网络/文件/`require`；导入的脚本默认不启用。
+- 日志脱敏；Cookie/secret 不写入日志。
+- 更新 minisign 签名强制校验；本地 HTTP 只在测试配置启用。
+- 安装包未做 Authenticode 签名，生产应配置证书。
+
+## 测试
+
+- Rust：`cargo test`，7 个单测覆盖 HTTP 头/UTF-8、WS scheme、QuickJS、DPAPI。
+- 前端：Vitest 10 个单测覆盖 cURL、变量、代码生成。
+- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 服务，验证请求/响应/WS 帧。
+- 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
+
+## 已知取舍
+
+- 更新是完整包，不是字节级差分（Tauri 无 blockmap）。
+- 仅 Windows x64；未接入 macOS/Linux 打包。
+- 脚本为 `pm` 子集，不支持 `pm.sendRequest`。
+- 无云同步/团队协作；数据在 `%APPDATA%`。

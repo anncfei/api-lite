@@ -1,0 +1,281 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderPair {
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kv {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormField {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_text_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+}
+
+fn default_text_kind() -> String {
+    "text".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BodySpec {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<Kv>,
+    #[serde(default)]
+    pub form: Vec<FormField>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub variables: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scripts {
+    #[serde(default)]
+    pub pre_request: String,
+    #[serde(default)]
+    pub tests: String,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl Default for Scripts {
+    fn default() -> Self {
+        Self {
+            pre_request: String::new(),
+            tests: String::new(),
+            enabled: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpOptions {
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_connect_timeout")]
+    pub connect_timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub follow_redirects: bool,
+    #[serde(default = "default_redirects")]
+    pub max_redirects: usize,
+    #[serde(default = "default_true")]
+    pub verify_tls: bool,
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub proxy_username: Option<String>,
+    #[serde(default)]
+    pub proxy_password: Option<String>,
+    #[serde(default = "default_true")]
+    pub http2: bool,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+fn default_timeout() -> u64 {
+    30_000
+}
+
+fn default_connect_timeout() -> u64 {
+    10_000
+}
+
+fn default_redirects() -> usize {
+    10
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            timeout_ms: default_timeout(),
+            connect_timeout_ms: default_connect_timeout(),
+            follow_redirects: true,
+            max_redirects: default_redirects(),
+            verify_tls: true,
+            proxy: None,
+            proxy_username: None,
+            proxy_password: None,
+            http2: true,
+            user_agent: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendArgs {
+    pub id: String,
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderPair>,
+    #[serde(default)]
+    pub body: BodySpec,
+    #[serde(default)]
+    pub options: HttpOptions,
+    #[serde(default)]
+    pub scripts: Option<Scripts>,
+    #[serde(default)]
+    pub variables: HashMap<String, String>,
+    #[serde(default)]
+    pub env_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub collection_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub global_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub request_snapshot: serde_json::Value,
+    #[serde(default = "default_true")]
+    pub save_history: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestResult {
+    pub name: String,
+    pub passed: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HttpEvent {
+    Started {
+        status: u16,
+        status_text: String,
+        headers: Vec<HeaderPair>,
+        url: String,
+        http_version: String,
+        request_url: String,
+        method: String,
+    },
+    Chunk {
+        data: String,
+    },
+    Done {
+        duration_ms: u64,
+        size: u64,
+        truncated: bool,
+        temp_path: Option<String>,
+        history_id: Option<String>,
+        tests: Vec<TestResult>,
+        variables: HashMap<String, String>,
+        env_vars: HashMap<String, String>,
+        collection_vars: HashMap<String, String>,
+        global_vars: HashMap<String, String>,
+    },
+    Error {
+        message: String,
+        cancelled: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum WsEvent {
+    Connecting,
+    Connected {
+        url: String,
+        protocol: Option<String>,
+    },
+    Message {
+        direction: String,
+        kind: String,
+        data: String,
+        size: usize,
+        at: String,
+    },
+    Ping,
+    Pong,
+    Closed {
+        code: Option<u16>,
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptOutcome {
+    pub request: Option<serde_json::Value>,
+    pub tests: Vec<TestResult>,
+    pub logs: Vec<String>,
+    pub variables: HashMap<String, String>,
+    pub env_vars: HashMap<String, String>,
+    pub collection_vars: HashMap<String, String>,
+    pub global_vars: HashMap<String, String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsConnectArgs {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderPair>,
+    #[serde(default)]
+    pub protocols: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptRunArgs {
+    pub mode: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub request: serde_json::Value,
+    #[serde(default)]
+    pub response: serde_json::Value,
+    #[serde(default)]
+    pub variables: HashMap<String, String>,
+    #[serde(default)]
+    pub env_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub collection_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub global_vars: HashMap<String, String>,
+}

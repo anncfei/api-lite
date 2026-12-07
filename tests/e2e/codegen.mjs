@@ -1,0 +1,11 @@
+﻿import { chromium } from "playwright-core";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];
+await page.locator('button[title="生成代码"]').click();
+await page.waitForTimeout(500);
+const text = await page.locator("body").innerText();
+console.log(text.slice(text.indexOf("生成代码"), text.indexOf("本地模式")));
+const langs = await page.locator("button").evaluateAll(els=>els.map(e=>(e.innerText||"").trim()).filter(x=>["cURL","cURL (PowerShell)","JavaScript fetch","Python requests","Go"].includes(x)));
+console.log(langs);
+await page.screenshot({path:"shots/code-dialog.png"});
+process.exit(0);
