@@ -82,10 +82,10 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.1.2](https://github.com/anncfei/api-lite/releases/tag/v0.1.2)（`ApiLite_0.1.2_x64-setup.exe`，6.07 MiB）
+- 安装包：[GitHub Releases · v0.2.0](https://github.com/anncfei/api-lite/releases/tag/v0.2.0)（`ApiLite_0.2.0_x64-setup.exe`，6.11 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`2097D7A3A8EA84589EAE1DE34DFB736DF8036F461F46FB1D6B90595B0FD5BA9F`
-- 已验证：0.1.0 → 0.1.1 → 0.1.2 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.1.2。
+- SHA-256：`B50F1947D30F08E54EB659AB7BCCF8D20D8BCEC27E2BCEE181E11845B0F79D3C`
+- 已验证：0.1.2 → 0.2.0 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.2.0。
 - 0.1.2 重点：全部下拉框替换为统一 Radix Select；界面字体整体放大并支持四档缩放。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 
