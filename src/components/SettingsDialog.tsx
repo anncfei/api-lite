@@ -160,6 +160,17 @@ export function SettingsDialog() {
                   <button className="btn btn-outline h-7" onClick={() => void backend.openFolder("logs")}>
                     <FolderOpen size={12} /> 打开日志目录
                   </button>
+                  <button
+                    className="btn btn-outline h-7"
+                    onClick={() => {
+                      void backend
+                        .clearTemp()
+                        .then((count) => toast.success(`已清理 ${count} 个临时响应文件`))
+                        .catch((error) => toast.error(errorMessage(error)));
+                    }}
+                  >
+                    <Trash2 size={12} /> 清理临时响应
+                  </button>
                 </div>
               </Group>
 

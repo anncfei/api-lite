@@ -6,8 +6,8 @@ ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman �
 
 ## 功能
 
-- **HTTP**：GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS；Query、Headers、Raw/JSON/XML/HTML、URL Encoded、Form Data、Binary、GraphQL 请求体；Basic/Bearer/API Key 认证（OAuth2 客户端凭证/授权码列为 v0.2）。
-- **响应**：状态码/耗时/大小/HTTP 版本；Pretty/Raw/HTML 预览/Hex；响应头、Cookie、测试结果、重定向时间线；SSE 流式展示；下载临时文件；10 MB 展示上限（完整响应可保存）。
+- **HTTP**：GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS；Query、Headers、Raw/JSON/XML/HTML、URL Encoded、Form Data、Binary、GraphQL 请求体；Basic/Bearer/API Key 认证（OAuth2 客户端凭证/授权码列为 v0.4）。
+- **响应**：状态码/耗时/大小/HTTP 版本；Pretty/Raw/HTML 预览/Hex；响应头、Cookie、测试结果、重定向时间线；SSE 流式展示；下载临时文件；10 MB 展示上限（完整响应可保存）；UTF-8/GB18030 自动识别。
 - **WebSocket**：连接/断开、子协议、握手 Header、文本/二进制帧、Ping/Pong、消息历史。
 - **变量**：Global / Collection / Environment / Runtime 四级优先级，`{{var}}` 递归解析，动态变量（`$randomUUID`、`$timestamp` 等），secret 使用 Windows DPAPI 加密落库。
 - **脚本**：QuickJS 沙箱，Pre-request / Tests，`pm` API 子集 + Chai 断言；1.5 秒超时、64 MB 内存上限，禁止网络与 `require`。
@@ -87,6 +87,7 @@ npm run build
 - SHA-256：`2097D7A3A8EA84589EAE1DE34DFB736DF8036F461F46FB1D6B90595B0FD5BA9F`
 - 已验证：0.1.0 → 0.1.1 → 0.1.2 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.1.2。
 - 0.1.2 重点：全部下拉框替换为统一 Radix Select；界面字体整体放大并支持四档缩放。
+- 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 
 ## 更新发布
 
@@ -98,7 +99,7 @@ npm run release
 npm run update:server
 ```
 
-`npm run release -SkipBuild` 可只把已有安装包写入 `release/feed`。`latest.json` 的 `signature` 是 `.sig` 文件内容，不是 URL。生产环境把 `APILITE_UPDATE_BASE_URL` 设为 HTTPS 地址，并替换 `tauri.conf.json` 的 `plugins.updater.endpoints`；本地 HTTP 测试配置在 `src-tauri/tauri.test.conf.json`。
+`npm run release -SkipBuild` 可只把已有安装包写入 `release/feed`。发布构建前必须设置 `APILITE_UPDATE_ENDPOINT` 为 `latest.json` 的完整 HTTPS URL，且与 `tauri.conf.json` 的 `plugins.updater.endpoints` 完全一致；`APILITE_UPDATE_BASE_URL` 只用于本地 feed 中安装包的 URL 前缀（默认 `http://127.0.0.1:5900`）。
 
 详细说明见 [docs/updates.md](docs/updates.md)。
 
@@ -110,21 +111,21 @@ npm run update:server
 | 备份 | `%APPDATA%\ApiLite\backups\` |
 | Cookie | `%APPDATA%\ApiLite\cookies.json` |
 | 日志 | `%APPDATA%\ApiLite\logs\` |
-| 响应临时文件 | `%TEMP%\ApiLite\` |
+| 响应临时文件 | `%APPDATA%\ApiLite\temp\` |
 
 更新前会自动 `VACUUM INTO` 备份数据库；设置页可手动备份/恢复/打开目录。
 
 ## 测试
 
 ```powershell
-npm run test:web       # 10 个前端单测（curl/variables/codegen）
-npm run test:rust      # 7 个 Rust 单测（HTTP/WS/脚本/DPAPI）
+npm run test:web       # 18 个前端单测（request/curl/variables/codegen）
+npm run test:rust      # 29 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储/路径）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
 ```
 
-E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，验证 HTTP 与 WebSocket 收发。
+E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发四条链路。
 
 ## 已知限制
 

@@ -1,9 +1,7 @@
 use crate::models::{ScriptOutcome, TestResult};
 use rquickjs::{Context, Runtime};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CHAI_JS: &str = include_str!("../assets/chai.js");
 const SCRIPT_TIMEOUT_MS: u64 = 1500;
@@ -38,6 +36,8 @@ var __saved = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: 
 var __scriptError = null;
 var __respHeaders = __response && Array.isArray(__response.headers) ? __response.headers : [];
 if (__response) {{
+  var __rawText = typeof __response.text === "string" ? __response.text : "";
+  var __rawJson = (__response.json === null || typeof __response.json === "undefined") ? null : __response.json;
   __response.headers = {{
     get: function(k) {{
       var lower = String(k).toLowerCase();
@@ -53,11 +53,12 @@ if (__response) {{
       return o;
     }}
   }};
-  __response.text = function() {{ return __response.text || ""; }};
+  __response.text = function() {{ return __rawText; }};
   __response.json = function() {{
-    if (__response.json === null || typeof __response.json === "undefined") throw new Error("响应不是有效 JSON");
-    return __response.json;
+    if (__rawJson === null) throw new Error("响应不是有效 JSON");
+    return __rawJson;
   }};
+  __response.reason = function() {{ return __response.status || ""; }};
 }}
 var __reqHeaders = __request && Array.isArray(__request.headers) ? __request.headers : [];
 if (__request) {{
@@ -161,7 +162,8 @@ globalThis.__collect = function() {{
 }
 
 fn parse_outcome(raw: &str) -> ScriptOutcome {
-    let value: serde_json::Value = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::json!({}));
+    let value: serde_json::Value =
+        serde_json::from_str(raw).unwrap_or_else(|_| serde_json::json!({}));
     let tests = value
         .get("tests")
         .and_then(|v| v.as_array())
@@ -169,9 +171,19 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
             items
                 .iter()
                 .map(|item| TestResult {
-                    name: item.get("name").and_then(|v| v.as_str()).unwrap_or("测试").to_string(),
-                    passed: item.get("passed").and_then(|v| v.as_bool()).unwrap_or(false),
-                    error: item.get("error").and_then(|v| v.as_str()).map(str::to_string),
+                    name: item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("测试")
+                        .to_string(),
+                    passed: item
+                        .get("passed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    error: item
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                 })
                 .collect()
         })
@@ -179,7 +191,12 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
     let logs = value
         .get("logs")
         .and_then(|v| v.as_array())
-        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let to_map = |key: &str| -> HashMap<String, String> {
         value
@@ -200,7 +217,10 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
         env_vars: to_map("envVars"),
         collection_vars: to_map("collectionVars"),
         global_vars: to_map("globals"),
-        error: value.get("error").and_then(|v| v.as_str()).map(str::to_string),
+        error: value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     }
 }
 
@@ -210,6 +230,7 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
 /// available through `pm.expect`, `pm.test` collects assertions, and the
 /// `pm.variables|environment|collectionVariables` setters are merged back into
 /// the request context.
+#[allow(clippy::too_many_arguments)]
 pub fn execute(
     _mode: &str,
     code: &str,
@@ -241,13 +262,8 @@ pub fn execute(
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);
 
-    let flag = Arc::new(AtomicBool::new(false));
-    let interrupt_flag = flag.clone();
-    runtime.set_interrupt_handler(Some(Box::new(move || interrupt_flag.load(Ordering::Relaxed))));
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(SCRIPT_TIMEOUT_MS));
-        flag.store(true, Ordering::Relaxed);
-    });
+    let deadline = Instant::now() + Duration::from_millis(SCRIPT_TIMEOUT_MS);
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
 
     let context = match Context::full(&runtime) {
         Ok(context) => context,
@@ -288,7 +304,10 @@ pub fn execute(
         } else {
             let _ = ctx.eval::<(), _>("var chai = module.exports;");
         }        let wrapped = format!("(function() {{\n{code}\n}})();");
+        let eval_started = Instant::now();
         let script_result = ctx.eval::<(), _>(wrapped.as_str());
+        let timed_out = eval_started.elapsed()
+            >= Duration::from_millis(SCRIPT_TIMEOUT_MS.saturating_sub(200));
         let script_error = script_result.err().map(|err| err.to_string());
 
         let collected = ctx
@@ -297,7 +316,7 @@ pub fn execute(
         let mut parsed = serde_json::from_str::<serde_json::Value>(&collected)
             .map_err(|err| format!("解析脚本结果失败: {err}"))?;
         if let Some(error) = script_error {
-            parsed["error"] = serde_json::Value::String(if error.contains("interrupted") {
+            parsed["error"] = serde_json::Value::String(if timed_out || error.contains("interrupted") {
                 format!("脚本执行超时（>{SCRIPT_TIMEOUT_MS}ms）")
             } else {
                 error
@@ -341,8 +360,14 @@ mod tests {
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
         assert_eq!(outcome.tests.len(), 1);
         assert!(outcome.tests[0].passed);
-        assert_eq!(outcome.env_vars.get("token").map(String::as_str), Some("abc"));
-        assert_eq!(outcome.global_vars.get("tenant").map(String::as_str), Some("acme"));
+        assert_eq!(
+            outcome.env_vars.get("token").map(String::as_str),
+            Some("abc")
+        );
+        assert_eq!(
+            outcome.global_vars.get("tenant").map(String::as_str),
+            Some("acme")
+        );
     }
 
     #[test]
@@ -359,6 +384,97 @@ mod tests {
         );
         assert_eq!(outcome.tests.len(), 1);
         assert!(!outcome.tests[0].passed);
+    }
+
+    #[test]
+    fn pm_response_text_and_json_are_readable() {
+        let outcome = execute(
+            "test",
+            "pm.test('text is string', function(){ pm.expect(typeof pm.response.text()).to.equal('string'); pm.expect(pm.response.text()).to.include('ok'); }); pm.test('json is parsed', function(){ pm.expect(pm.response.json().ok).to.equal(true); });",
+            &serde_json::json!({"method": "GET", "url": "https://example.com"}),
+            &serde_json::json!({"code": 200, "headers": [], "json": {"ok": true}, "text": "{\"ok\":true}"}),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.tests.len(), 2);
+        assert!(outcome.tests[0].passed, "{:?}", outcome.tests[0]);
+        assert!(outcome.tests[1].passed, "{:?}", outcome.tests[1]);
+    }
+
+    #[test]
+    fn pm_response_json_throws_for_invalid_body() {
+        let outcome = execute(
+            "test",
+            "pm.test('invalid throws', function(){ var threw = false; try { pm.response.json(); } catch (e) { threw = true; } pm.expect(threw).to.equal(true); });",
+            &serde_json::json!({"method": "GET", "url": "https://example.com"}),
+            &serde_json::json!({"code": 200, "headers": [], "json": null, "text": "not-json"}),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.tests[0].passed, "{:?}", outcome.tests[0]);
+    }
+
+    #[test]
+    fn pm_response_exposes_status_and_reason() {
+        let outcome = execute(
+            "test",
+            "pm.test('status', function(){ pm.expect(pm.response.code).to.equal(201); pm.expect(pm.response.reason()).to.equal('Created'); });",
+            &serde_json::json!({}),
+            &serde_json::json!({"code": 201, "status": "Created", "headers": [], "json": {}, "text": "{}"}),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.tests[0].passed);
+    }
+
+    #[test]
+    fn runtime_variables_override_environment() {
+        let mut variables = HashMap::new();
+        variables.insert("who".to_string(), "runtime".to_string());
+        let mut env = HashMap::new();
+        env.insert("who".to_string(), "environment".to_string());
+        let outcome = execute(
+            "test",
+            "pm.test('precedence', function(){ pm.expect(pm.variables.get('who')).to.equal('runtime'); });",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &variables,
+            &env,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.tests[0].passed);
+    }
+
+    #[test]
+    fn interrupts_infinite_script() {
+        let started = Instant::now();
+        let outcome = execute(
+            "test",
+            "while (true) {}",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let error = outcome.error.unwrap_or_default();
+        assert!(
+            error.contains("超时") || error.contains("interrupted"),
+            "unexpected error: {error}"
+        );
     }
 
     fn empty_map() -> HashMap<String, String> {

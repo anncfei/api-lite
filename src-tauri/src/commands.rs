@@ -31,7 +31,11 @@ pub fn app_info(state: State<'_, AppState>) -> Value {
 
 #[tauri::command]
 pub fn collections_list(state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.collections_list().map(Value::Array).map_err(err_string)
+    state
+        .db
+        .collections_list()
+        .map(Value::Array)
+        .map_err(err_string)
 }
 
 #[tauri::command]
@@ -45,7 +49,10 @@ pub fn collection_delete(id: String, state: State<'_, AppState>) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn requests_list(collection_id: Option<String>, state: State<'_, AppState>) -> Result<Value, String> {
+pub fn requests_list(
+    collection_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
     state
         .db
         .requests_list(collection_id.as_deref())
@@ -65,7 +72,11 @@ pub fn request_delete(id: String, state: State<'_, AppState>) -> Result<(), Stri
 
 #[tauri::command]
 pub fn environments_list(state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.environments_list().map(Value::Array).map_err(err_string)
+    state
+        .db
+        .environments_list()
+        .map(Value::Array)
+        .map_err(err_string)
 }
 
 #[tauri::command]
@@ -89,10 +100,19 @@ pub fn settings_set(patch: Value, state: State<'_, AppState>) -> Result<Value, S
 }
 
 #[tauri::command]
-pub fn history_list(limit: Option<i64>, offset: Option<i64>, query: Option<String>, state: State<'_, AppState>) -> Result<Value, String> {
+pub fn history_list(
+    limit: Option<i64>,
+    offset: Option<i64>,
+    query: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
     state
         .db
-        .history_list(limit.unwrap_or(200).clamp(1, 2000), offset.unwrap_or(0).max(0), query.as_deref())
+        .history_list(
+            limit.unwrap_or(200).clamp(1, 2000),
+            offset.unwrap_or(0).max(0),
+            query.as_deref(),
+        )
         .map(Value::Array)
         .map_err(err_string)
 }
@@ -123,7 +143,8 @@ pub async fn http_send(
     state.http.start(&id, token.clone());
     let db = state.db.clone();
     let paths = state.paths.clone();
-    let result = http::execute(args, channel, paths, token, db).await;
+    let manager = state.http.clone();
+    let result = http::execute(args, channel, paths, token, db, &manager).await;
     state.http.finish(&id);
     result.map_err(err_string)
 }
@@ -157,7 +178,12 @@ pub async fn ws_connect(
 }
 
 #[tauri::command]
-pub fn ws_send(id: String, data: String, kind: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
+pub fn ws_send(
+    id: String,
+    data: String,
+    kind: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state
         .ws
         .send(&id, kind.as_deref().unwrap_or("text"), &data)
@@ -199,7 +225,10 @@ pub async fn script_run(args: ScriptRunArgs) -> Result<ScriptOutcome, String> {
 
 #[tauri::command]
 pub fn backup_create(state: State<'_, AppState>) -> Result<Value, String> {
-    let path = state.db.backup(&state.paths.backups_dir).map_err(err_string)?;
+    let path = state
+        .db
+        .backup(&state.paths.backups_dir)
+        .map_err(err_string)?;
     Ok(json!({
         "path": path.to_string_lossy(),
         "name": path.file_name().and_then(|v| v.to_str()).unwrap_or(""),
@@ -215,14 +244,21 @@ pub fn backup_list(state: State<'_, AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn backup_restore(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Err("无效的备份文件名".to_string());
-    }
-    let path = state.paths.backups_dir.join(&name);
-    if !path.exists() {
-        return Err("备份文件不存在".to_string());
-    }
-    state.db.schedule_restore(&state.paths, &path).map_err(err_string)
+    let path = state.paths.backup_file(&name).map_err(err_string)?;
+    state
+        .db
+        .schedule_restore(&state.paths, &path)
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub fn temp_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.paths.delete_temp(&id).map_err(err_string)
+}
+
+#[tauri::command]
+pub fn temp_clear(state: State<'_, AppState>) -> Result<usize, String> {
+    Ok(state.paths.clear_temp())
 }
 
 #[tauri::command]
@@ -253,10 +289,13 @@ pub fn open_folder(kind: Option<String>, state: State<'_, AppState>) -> Result<(
 }
 
 #[tauri::command]
-pub fn reveal_file(path: String) -> Result<(), String> {
+pub fn reveal_file(path: String, state: State<'_, AppState>) -> Result<(), String> {
     let path = PathBuf::from(path);
     if !path.exists() {
         return Err("文件不存在".to_string());
+    }
+    if !state.paths.is_allowed_path(&path) {
+        return Err("不允许打开数据目录之外的文件".to_string());
     }
     std::process::Command::new("explorer.exe")
         .arg(format!("/select,{}", path.to_string_lossy()))

@@ -105,9 +105,10 @@ history(id, method, url, status, duration_ms, request_json, response_json, creat
 settings(key, value_json)
 ```
 
-- `environments.variables_json` 中 `secret=true` 的值在落库前用 DPAPI 加密，读取时解密。
-- 历史最多 2000 条，发送成功/失败后写入。
-- `PRAGMA user_version` 预留迁移；当前 v1。
+- `environments.variables_json` 与 `collections.data` 中 `secret=true` 的值在落库前用 DPAPI 加密，读取时解密；集合文件夹变量同样处理。
+- 历史最多 2000 条，发送成功后写入；流式失败/取消不写入。
+- `PRAGMA user_version` 当前 v2；启动顺序迁移，v1→v2 前自动备份到 `backups/pre-v2-*.db`，启动执行 `PRAGMA quick_check`。
+- 示例数据用 `settings.seeded=true` 一次性初始化，删除后不复活。
 
 ## 安全
 
@@ -121,10 +122,11 @@ settings(key, value_json)
 
 ## 测试
 
-- Rust：`cargo test`，7 个单测覆盖 HTTP 头/UTF-8、WS scheme、QuickJS、DPAPI。
-- 前端：Vitest 10 个单测覆盖 cURL、变量、代码生成。
+- Rust：`cargo test`，29 个单测覆盖 HTTP/WS/QuickJS/DPAPI/存储迁移/路径白名单。
+- 前端：Vitest 18 个单测覆盖 request 构建、cURL、变量、代码生成。
 - E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 服务，验证请求/响应/WS 帧。
 - 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
+- CI：`.github/workflows/ci.yml` 在 windows-latest 执行 typecheck、前端测试、构建、fmt、clippy -D warnings、Rust 测试。
 
 ## 已知取舍
 

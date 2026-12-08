@@ -70,6 +70,8 @@ export const backend = {
   focusWindow: () => invoke<void>("window_focus"),
   cancelAllHttp: () => invoke<void>("http_cancel_all"),
   cancelHttp: (id: string) => invoke<void>("http_cancel", { id }),
+  removeTemp: (id: string) => invoke<void>("temp_delete", { id }),
+  clearTemp: () => invoke<number>("temp_clear"),
   runScript: (args: {
     mode: string;
     code: string;

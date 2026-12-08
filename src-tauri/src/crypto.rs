@@ -1,4 +1,4 @@
-﻿use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult};
 use base64::Engine;
 
 const PREFIX: &str = "dpapi:";
@@ -23,20 +23,20 @@ pub fn open_string(value: &str) -> AppResult<String> {
     let encoded = &value[PREFIX.len()..];
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
-        .map_err(|e| AppError::msg(format!("瀵嗛挜鏁版嵁鎹熷潖: {e}")))?;
+        .map_err(|e| AppError::msg(format!("密钥数据损坏: {e}")))?;
     let raw = unprotect(&bytes)?;
-    String::from_utf8(raw).map_err(|e| AppError::msg(format!("瀵嗛挜鏁版嵁涓嶆槸 UTF-8: {e}")))
+    String::from_utf8(raw).map_err(|e| AppError::msg(format!("密钥数据不是 UTF-8: {e}")))
 }
 
 #[cfg(windows)]
 fn protect(data: &[u8]) -> AppResult<Vec<u8>> {
     use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
-    use windows_sys::Win32::Foundation::LocalFree;
 
-    let mut input = CRYPT_INTEGER_BLOB {
+    let input = CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
         pbData: data.as_ptr() as *mut u8,
     };
@@ -46,7 +46,7 @@ fn protect(data: &[u8]) -> AppResult<Vec<u8>> {
     };
     let ok = unsafe {
         CryptProtectData(
-            &mut input,
+            &input,
             ptr::null(),
             ptr::null(),
             ptr::null_mut(),
@@ -56,11 +56,10 @@ fn protect(data: &[u8]) -> AppResult<Vec<u8>> {
         )
     };
     if ok == 0 {
-        return Err(AppError::msg("DPAPI 鍔犲瘑澶辫触"));
+        return Err(AppError::msg("DPAPI 加密失败"));
     }
-    let result = unsafe {
-        std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
-    };
+    let result =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
     unsafe {
         LocalFree(output.pbData as *mut _);
     }
@@ -70,12 +69,12 @@ fn protect(data: &[u8]) -> AppResult<Vec<u8>> {
 #[cfg(windows)]
 fn unprotect(data: &[u8]) -> AppResult<Vec<u8>> {
     use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
-    use windows_sys::Win32::Foundation::LocalFree;
 
-    let mut input = CRYPT_INTEGER_BLOB {
+    let input = CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
         pbData: data.as_ptr() as *mut u8,
     };
@@ -85,7 +84,7 @@ fn unprotect(data: &[u8]) -> AppResult<Vec<u8>> {
     };
     let ok = unsafe {
         CryptUnprotectData(
-            &mut input,
+            &input,
             ptr::null_mut(),
             ptr::null(),
             ptr::null_mut(),
@@ -95,11 +94,10 @@ fn unprotect(data: &[u8]) -> AppResult<Vec<u8>> {
         )
     };
     if ok == 0 {
-        return Err(AppError::msg("DPAPI 瑙ｅ瘑澶辫触"));
+        return Err(AppError::msg("DPAPI 解密失败"));
     }
-    let result = unsafe {
-        std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
-    };
+    let result =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
     unsafe {
         LocalFree(output.pbData as *mut _);
     }
@@ -127,5 +125,17 @@ mod tests {
         assert_ne!(sealed, value);
         assert_eq!(open_string(&sealed).unwrap(), value);
     }
-}
 
+    #[test]
+    fn seal_and_open_chinese_text() {
+        let value = "密钥数据：中文与 emoji 🔐";
+        let sealed = seal_string(value).unwrap();
+        assert!(sealed.starts_with(PREFIX));
+        assert_eq!(open_string(&sealed).unwrap(), value);
+    }
+
+    #[test]
+    fn rejects_corrupted_ciphertext() {
+        assert!(open_string("dpapi:not-base64!!").is_err());
+    }
+}

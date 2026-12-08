@@ -66,7 +66,7 @@ pub struct BodySpec {
     pub variables: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scripts {
     #[serde(default)]
@@ -75,16 +75,6 @@ pub struct Scripts {
     pub tests: String,
     #[serde(default)]
     pub enabled: bool,
-}
-
-impl Default for Scripts {
-    fn default() -> Self {
-        Self {
-            pre_request: String::new(),
-            tests: String::new(),
-            enabled: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

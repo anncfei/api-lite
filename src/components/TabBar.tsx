@@ -6,7 +6,7 @@ export function TabBar() {
   const tabs = useAppStore((state) => state.tabs);
   const activeTabId = useAppStore((state) => state.activeTabId);
   const setActiveTab = useAppStore((state) => state.setActiveTab);
-  const closeTab = useAppStore((state) => state.closeTab);
+  const closeTab = useAppStore((state) => state.requestClose);
   const newRequest = useAppStore((state) => state.newRequest);
   if (!tabs.length) return null;
   return (

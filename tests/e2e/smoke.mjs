@@ -6,6 +6,27 @@ const CDP_URL = process.env.APILITE_CDP_URL ?? "http://127.0.0.1:9222";
 const token = `smoke-${Date.now()}`;
 
 const httpServer = http.createServer((req, res) => {
+  if (req.url?.startsWith("/sse")) {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    let count = 0;
+    const timer = setInterval(() => {
+      count += 1;
+      res.write(`event: tick\ndata: {"n":${count},"token":"${token}"}\n\n`);
+      if (count >= 5) {
+        clearInterval(timer);
+        res.end();
+      }
+    }, 80);
+    req.on("close", () => clearInterval(timer));
+    return;
+  }
+  if (req.url?.startsWith("/slow")) {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.write("slow-start");
+    const timer = setInterval(() => res.write("."), 500);
+    req.on("close", () => clearInterval(timer));
+    return;
+  }
   res.writeHead(200, { "content-type": "application/json", "x-apilite-smoke": token });
   res.end(JSON.stringify({ smoke: token, method: req.method, url: req.url }));
 });
@@ -33,12 +54,29 @@ try {
   const title = await page.title();
   if (!title.includes("ApiLite")) throw new Error(`Unexpected title: ${title}`);
 
-  await page.keyboard.press("Control+t");
-  await page.waitForTimeout(200);
-  await page.locator('input[placeholder*="api.example.com"]').fill(`http://127.0.0.1:${httpPort}/smoke?e2e=1`);
+  const newRequest = async (url) => {
+    await page.keyboard.press("Control+t");
+    await page.waitForTimeout(200);
+    await page.locator('input[placeholder*="api.example.com"]').fill(url);
+  };
+
+  await newRequest(`http://127.0.0.1:${httpPort}/smoke?e2e=1`);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await page.waitForFunction((needle) => document.body.innerText.includes(needle), token, { timeout: 15000 });
   console.log("HTTP smoke: ok");
+
+  await newRequest(`http://127.0.0.1:${httpPort}/sse`);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.waitForFunction((needle) => document.body.innerText.includes(needle), `"n":5`, { timeout: 15000 });
+  console.log("SSE smoke: ok");
+
+  await newRequest(`http://127.0.0.1:${httpPort}/slow`);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const cancel = page.getByRole("button", { name: "取消", exact: true });
+  await cancel.waitFor({ state: "visible", timeout: 10000 });
+  await cancel.click();
+  await page.waitForFunction(() => /请求已取消|已取消/.test(document.body.innerText), undefined, { timeout: 15000 });
+  console.log("Cancel smoke: ok");
 
   await page.locator('button[title="WebSocket 调试"]').click();
   await page.locator('input[placeholder="wss://example.com/socket"]').fill(`ws://127.0.0.1:${wsPort}/ws`);

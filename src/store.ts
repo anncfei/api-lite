@@ -7,6 +7,7 @@ import type {
   Environment,
   HistoryEntry,
   HttpEvent,
+  KeyValue,
   RequestDoc,
   ResponseState,
   SettingsMap,
@@ -18,7 +19,58 @@ import { buildSendArgs, defaultRequest } from "./lib/request";
 import { base64ToBytes, clone, uid } from "./lib/utils";
 import type { WsEvent } from "./types";
 
-const decoders = new Map<string, TextDecoder>();
+const streams = new Map<string, StreamState>();
+
+interface StreamState {
+  decoder: TextDecoder;
+  isText: boolean;
+  pending: string;
+  chunks: Uint8Array[];
+  receivedBytes: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function isTextContentType(contentType?: string): boolean {
+  if (!contentType) return true;
+  const value = contentType.toLowerCase();
+  return (
+    value.startsWith("text/") ||
+    value.includes("json") ||
+    value.includes("xml") ||
+    value.includes("javascript") ||
+    value.includes("x-www-form-urlencoded") ||
+    value.includes("graphql") ||
+    value.includes("yaml") ||
+    value.includes("csv")
+  );
+}
+
+function streamContentType(headers: KeyValue[]): string | undefined {
+  return headers.find((item) => item.key.toLowerCase() === "content-type")?.value;
+}
+
+function flushStream(tabId: string): void {
+  const stream = streams.get(tabId);
+  if (!stream) return;
+  stream.timer = null;
+  const pending = stream.pending;
+  stream.pending = "";
+  const store = useAppStore.getState();
+  useAppStore.setState({
+    tabs: updateTab(store.tabs, tabId, (current) => {
+      if (!current.response || current.terminal) return current;
+      return {
+        ...current,
+        response: {
+          ...current.response,
+          size: stream.receivedBytes,
+          chunks: stream.isText ? current.response.chunks : stream.chunks,
+          text: pending ? current.response.text + pending : current.response.text,
+        },
+      };
+    }),
+  });
+}
 
 export interface RequestTab {
   id: string;
@@ -26,6 +78,7 @@ export interface RequestTab {
   dirty: boolean;
   response: ResponseState | null;
   sending: boolean;
+  terminal: boolean;
   sendId?: string;
   runtimeVars: Record<string, string>;
 }
@@ -58,6 +111,7 @@ interface AppStore {
   importOpen: boolean;
   codeOpen: boolean;
   wsOpen: boolean;
+  pendingCloseId: string | null;
   backups: BackupInfo[];
   ws: WsState;
   wsMessages: WsMessage[];
@@ -82,6 +136,9 @@ interface AppStore {
   openHistory: (entry: HistoryEntry) => void;
   newRequest: (collectionId?: string | null) => void;
   closeTab: (id: string) => void;
+  requestClose: (id: string) => void;
+  confirmClose: () => void;
+  cancelClose: () => void;
   setActiveTab: (id: string) => void;
   updateActiveRequest: (updater: (request: RequestDoc) => RequestDoc) => void;
   saveActive: () => Promise<void>;
@@ -152,6 +209,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   importOpen: false,
   codeOpen: false,
   wsOpen: false,
+  pendingCloseId: null,
   backups: [],
   ws: { connected: false, connecting: false, url: "", protocol: null },
   wsMessages: [],
@@ -229,6 +287,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       dirty: false,
       response: null,
       sending: false,
+      terminal: false,
       runtimeVars: {},
     };
     set({ tabs: [...state.tabs, tab], activeTabId: tab.id });
@@ -241,6 +300,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       dirty: true,
       response: null,
       sending: false,
+      terminal: false,
       runtimeVars: {},
     };
     set({ tabs: [...get().tabs, tab], activeTabId: tab.id });
@@ -255,6 +315,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       dirty: true,
       response: null,
       sending: false,
+      terminal: false,
       runtimeVars: {},
     };
     set({ tabs: [...state.tabs, tab], activeTabId: tab.id });
@@ -264,6 +325,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     const index = state.tabs.findIndex((tab) => tab.id === id);
     if (index < 0) return;
+    const closing = state.tabs[index];
+    const stream = streams.get(id);
+    if (stream?.timer) clearTimeout(stream.timer);
+    streams.delete(id);
+    if (closing.response?.tempPath && closing.sendId) {
+      void backend.removeTemp(closing.sendId).catch(() => undefined);
+    }
+    if (closing.sending && closing.sendId) {
+      void backend.cancelHttp(closing.sendId).catch(() => undefined);
+    }
     const tabs = state.tabs.filter((tab) => tab.id !== id);
     let activeTabId = state.activeTabId;
     if (activeTabId === id) {
@@ -271,6 +342,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     set({ tabs, activeTabId });
   },
+
+  requestClose: (id) => {
+    const tab = get().tabs.find((item) => item.id === id);
+    if (!tab) return;
+    if (tab.dirty) {
+      set({ pendingCloseId: id });
+      return;
+    }
+    get().closeTab(id);
+  },
+
+  confirmClose: () => {
+    const id = get().pendingCloseId;
+    set({ pendingCloseId: null });
+    if (id) get().closeTab(id);
+  },
+
+  cancelClose: () => set({ pendingCloseId: null }),
 
   setActiveTab: (activeTabId) => set({ activeTabId }),
 
@@ -316,7 +405,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     const collection = state.collections.find((item) => item.id === tab.request.collectionId);
     const environment = state.environments.find((item) => item.id === String(state.settings.activeEnvId ?? ""));
-    const sendId = tab.request.id || uid("req");
+    const previousSendId = tab.sendId;
+    if (tab.response?.tempPath && previousSendId) {
+      void backend.removeTemp(previousSendId).catch(() => undefined);
+    }
+    const sendId = uid("req");
     let args;
     try {
       args = buildSendArgs({ ...tab.request, id: sendId }, {
@@ -332,11 +425,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     const decoder = new TextDecoder();
-    decoders.set(tab.id, decoder);
+    streams.set(tab.id, {
+      decoder,
+      isText: true,
+      pending: "",
+      chunks: [],
+      receivedBytes: 0,
+      timer: null,
+    });
     set({
       tabs: updateTab(state.tabs, tab.id, (current) => ({
         ...current,
         sending: true,
+        terminal: false,
         sendId,
         response: initialResponse(Date.now()),
       })),
@@ -390,6 +491,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   deleteCollection: async (id) => {
     try {
       await backend.deleteCollection(id);
+      for (const tab of get().tabs.filter((item) => item.request.collectionId === id)) {
+        get().closeTab(tab.id);
+      }
       set({ collections: get().collections.filter((item) => item.id !== id) });
       await get().reloadRequests();
     } catch (error) {
@@ -400,10 +504,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   deleteRequest: async (id) => {
     try {
       await backend.deleteRequest(id);
-      set({
-        requests: get().requests.filter((item) => item.id !== id),
-        tabs: get().tabs.filter((tab) => tab.request.id !== id),
-      });
+      for (const tab of get().tabs.filter((item) => item.request.id === id)) {
+        get().closeTab(tab.id);
+      }
+      set({ requests: get().requests.filter((item) => item.id !== id) });
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -517,6 +621,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const tab = state.tabs.find((item) => item.id === tabId);
     if (!tab) return;
     if (event.type === "started") {
+      const stream = streams.get(tabId);
+      if (stream) {
+        stream.isText = isTextContentType(streamContentType(event.headers));
+      }
       set({
         tabs: updateTab(state.tabs, tabId, (current) => ({
           ...current,
@@ -535,30 +643,29 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (event.type === "chunk") {
+      if (tab.terminal) return;
+      const stream = streams.get(tabId);
+      if (!stream) return;
       const bytes = base64ToBytes(event.data);
-      const decoder = decoders.get(tabId) ?? new TextDecoder();
-      decoders.set(tabId, decoder);
-      const text = decoder.decode(bytes, { stream: true });
-      set({
-        tabs: updateTab(state.tabs, tabId, (current) => {
-          if (!current.response) return current;
-          return {
-            ...current,
-            response: {
-              ...current.response,
-              chunks: [...current.response.chunks, bytes],
-              size: current.response.size + bytes.length,
-              text: current.response.text + text,
-            },
-          };
-        }),
-      });
+      stream.receivedBytes += bytes.length;
+      if (stream.isText) {
+        stream.pending += stream.decoder.decode(bytes, { stream: true });
+      } else {
+        stream.chunks.push(bytes);
+      }
+      if (!stream.timer) {
+        stream.timer = setTimeout(() => flushStream(tabId), 50);
+      }
       return;
     }
     if (event.type === "done") {
-      const decoder = decoders.get(tabId);
-      const tail = decoder ? decoder.decode() : "";
-      decoders.delete(tabId);
+      if (tab.terminal) return;
+      const stream = streams.get(tabId);
+      if (stream?.timer) clearTimeout(stream.timer);
+      const pending = stream?.pending ?? "";
+      const tail = stream ? stream.decoder.decode() : "";
+      const chunks = stream?.chunks ?? [];
+      streams.delete(tabId);
       const globals = event.globalVars ?? {};
       const currentGlobals = globalVariables(state.settings);
       const mergedGlobals = currentGlobals.map((item) =>
@@ -578,6 +685,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         tabs: updateTab(state.tabs, tabId, (current) => ({
           ...current,
           sending: false,
+          terminal: true,
           runtimeVars: { ...current.runtimeVars, ...event.variables },
           response: current.response
             ? {
@@ -589,7 +697,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
                 tempPath: event.tempPath,
                 historyId: event.historyId,
                 tests: event.tests,
-                text: current.response.text + tail,
+                chunks: current.response.chunks.length ? current.response.chunks : chunks,
+                text: current.response.text + pending + tail,
               }
             : null,
         })),
@@ -601,11 +710,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return;
     }
     if (event.type === "error") {
-      decoders.delete(tabId);
+      if (tab.terminal) return;
+      const stream = streams.get(tabId);
+      if (stream?.timer) clearTimeout(stream.timer);
+      streams.delete(tabId);
       set({
         tabs: updateTab(state.tabs, tabId, (current) => ({
           ...current,
           sending: false,
+          terminal: true,
           response: current.response
             ? {
                 ...current.response,

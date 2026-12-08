@@ -16,7 +16,7 @@ export const DEFAULT_REQUEST_SETTINGS = {
   timeoutMs: 30000,
   connectTimeoutMs: 10000,
   followRedirects: true,
-  maxRedirects: 5,
+  maxRedirects: 10,
   verifyTls: true,
   http2: true,
 } as const;
@@ -221,15 +221,18 @@ function buildBody(
     };
   }
   if (body.mode === "graphql") {
+    const rawVariables = resolveVariables(body.variables ?? "", scopes).trim();
     let variables: unknown = {};
-    try {
-      variables = body.variables ? JSON.parse(resolveVariables(body.variables, scopes)) : {};
-    } catch {
-      variables = {};
+    if (rawVariables) {
+      try {
+        variables = JSON.parse(rawVariables);
+      } catch (error) {
+        throw new Error(`GraphQL Variables 不是有效 JSON: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
-    const payload = JSON.stringify({ query: resolveVariables(body.query, scopes), variables });
+    const payload = JSON.stringify({ query: resolveVariables(body.query ?? "", scopes), variables });
     return {
-      body: { ...body, content: payload, contentType: "application/json" },
+      body: { ...body, content: payload, query: "", variables: "", contentType: "application/json" },
       headers: contentHeader(next, "application/json"),
     };
   }
@@ -282,16 +285,16 @@ export function buildSendArgs(
   };
   const envVars: Record<string, string> = {};
   for (const item of options.environment?.variables ?? []) {
-    if (item.key) envVars[item.key] = item.value;
+    if (item.enabled !== false && item.key) envVars[item.key] = item.value;
   }
   const collectionVars: Record<string, string> = {};
   for (const item of options.collection?.variables ?? []) {
-    if (item.key) collectionVars[item.key] = item.value;
+    if (item.enabled !== false && item.key) collectionVars[item.key] = item.value;
   }
   const globalVars: Record<string, string> = {};
   if (Array.isArray(options.globals)) {
     for (const item of options.globals as KeyValue[]) {
-      if (item.key) globalVars[item.key] = item.value;
+      if (item.enabled !== false && item.key) globalVars[item.key] = item.value;
     }
   } else if (options.globals && typeof options.globals === "object") {
     for (const [key, value] of Object.entries(options.globals as Record<string, unknown>)) {

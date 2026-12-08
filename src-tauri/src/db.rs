@@ -21,7 +21,10 @@ fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
-fn for_each_secret_var(data: &mut Value, mut f: impl FnMut(&mut Value) -> AppResult<()>) -> AppResult<()> {
+fn for_each_secret_var(
+    data: &mut Value,
+    f: &mut impl FnMut(&mut Value) -> AppResult<()>,
+) -> AppResult<()> {
     if let Some(vars) = data.get_mut("variables").and_then(Value::as_array_mut) {
         for var in vars {
             if var.get("secret").and_then(Value::as_bool).unwrap_or(false) {
@@ -29,11 +32,16 @@ fn for_each_secret_var(data: &mut Value, mut f: impl FnMut(&mut Value) -> AppRes
             }
         }
     }
+    if let Some(folders) = data.get_mut("folders").and_then(Value::as_array_mut) {
+        for folder in folders {
+            for_each_secret_var(folder, f)?;
+        }
+    }
     Ok(())
 }
 
 fn encrypt_environment(data: &mut Value) -> AppResult<()> {
-    for_each_secret_var(data, |var| {
+    for_each_secret_var(data, &mut |var| {
         if let Some(value) = var.get("value").and_then(Value::as_str) {
             let sealed = crypto::seal_string(value)?;
             var["value"] = json!(sealed);
@@ -43,7 +51,7 @@ fn encrypt_environment(data: &mut Value) -> AppResult<()> {
 }
 
 fn decrypt_environment(data: &mut Value) -> AppResult<()> {
-    for_each_secret_var(data, |var| {
+    for_each_secret_var(data, &mut |var| {
         if let Some(value) = var.get("value").and_then(Value::as_str) {
             match crypto::open_string(value) {
                 Ok(plain) => var["value"] = json!(plain),
@@ -71,9 +79,40 @@ impl Db {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
+        db.check_integrity()?;
+        db.backup_before_migration(paths)?;
         db.migrate()?;
         db.seed()?;
         Ok(db)
+    }
+
+    fn check_integrity(&self) -> AppResult<()> {
+        let result: String = self
+            .lock()?
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if result != "ok" {
+            return Err(AppError::msg(format!(
+                "数据库完整性检查失败：{result}。请从备份目录恢复后再启动"
+            )));
+        }
+        Ok(())
+    }
+
+    fn backup_before_migration(&self, paths: &DataPaths) -> AppResult<()> {
+        let version: i64 = self
+            .lock()?
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != 1 || !paths.db_path.exists() {
+            return Ok(());
+        }
+        let _: i64 = self
+            .lock()?
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+        let target = paths.backups_dir.join(format!("pre-v2-{stamp}.db"));
+        std::fs::copy(&paths.db_path, &target)?;
+        log::info!("升级前已备份数据库到 {}", target.display());
+        Ok(())
     }
 
     fn lock(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
@@ -83,7 +122,7 @@ impl Db {
     }
 
     fn migrate(&self) -> AppResult<()> {
-        let conn = self.lock()?;
+        let mut conn = self.lock()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < 1 {
             conn.execute_batch(
@@ -127,14 +166,51 @@ impl Db {
                 "#,
             )?;
         }
+        if version < 2 {
+            let tx = conn.transaction()?;
+            let rows: Vec<(String, String)> = {
+                let mut stmt = tx.prepare("SELECT id, data FROM collections")?;
+                let mapped = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            };
+            for (id, raw) in rows {
+                let mut data: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                encrypt_environment(&mut data)?;
+                tx.execute(
+                    "UPDATE collections SET data = ?1 WHERE id = ?2",
+                    params![serde_json::to_string(&data)?, id],
+                )?;
+            }
+            tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
     fn seed(&self) -> AppResult<()> {
+        let seeded: bool = self
+            .lock()?
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'seeded'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|value| serde_json::from_str::<bool>(&value).ok())
+            .unwrap_or(false);
+        if seeded {
+            return Ok(());
+        }
         let count: i64 = self
             .lock()?
             .query_row("SELECT COUNT(*) FROM collections", [], |row| row.get(0))?;
         if count > 0 {
+            self.lock()?.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES('seeded', 'true')",
+                [],
+            )?;
             return Ok(());
         }
         let collection_id = new_id();
@@ -195,6 +271,10 @@ impl Db {
                 "INSERT OR IGNORE INTO settings(key, value) VALUES('activeEnvId', ?1)",
                 params![serde_json::to_string(&env_id)?],
             )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES('seeded', 'true')",
+                [],
+            )?;
         }
         Ok(())
     }
@@ -205,7 +285,9 @@ impl Db {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(serde_json::from_str(&row?)?);
+            let mut value: Value = serde_json::from_str(&row?)?;
+            decrypt_environment(&mut value)?;
+            out.push(value);
         }
         Ok(out)
     }
@@ -229,11 +311,13 @@ impl Db {
             data["createdAt"] = json!(now());
         }
         let ts = now();
+        let mut stored = data.clone();
+        encrypt_environment(&mut stored)?;
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO collections(id, name, data, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name, data=excluded.data, updated_at=excluded.updated_at",
-            params![id, name, serde_json::to_string(&data)?, ts, ts],
+            params![id, name, serde_json::to_string(&stored)?, ts, ts],
         )?;
         Ok(data)
     }
@@ -292,10 +376,7 @@ impl Db {
             .get("folderId")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let sort_order = data
-            .get("sortOrder")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        let sort_order = data.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
         data["id"] = json!(id);
         data["name"] = json!(name);
         data["updatedAt"] = json!(now());
@@ -331,7 +412,8 @@ impl Db {
 
     pub fn environments_list(&self) -> AppResult<Vec<Value>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare("SELECT data FROM environments ORDER BY name COLLATE NOCASE")?;
+        let mut stmt =
+            conn.prepare("SELECT data FROM environments ORDER BY name COLLATE NOCASE")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
@@ -381,7 +463,9 @@ impl Db {
     pub fn settings_get(&self) -> AppResult<Value> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
         let mut map = serde_json::Map::new();
         for row in rows {
             let (key, value) = row?;
@@ -430,7 +514,12 @@ impl Db {
         Ok(id)
     }
 
-    pub fn history_list(&self, limit: i64, offset: i64, query: Option<&str>) -> AppResult<Vec<Value>> {
+    pub fn history_list(
+        &self,
+        limit: i64,
+        offset: i64,
+        query: Option<&str>,
+    ) -> AppResult<Vec<Value>> {
         let conn = self.lock()?;
         let mut out = Vec::new();
         match query.map(str::trim).filter(|q| !q.is_empty()) {
@@ -439,14 +528,17 @@ impl Db {
                 let mut stmt = conn.prepare(
                     "SELECT data FROM history WHERE data LIKE ?1 ORDER BY created_at DESC LIMIT ?2 OFFSET ?3",
                 )?;
-                let rows = stmt.query_map(params![pattern, limit, offset], |row| row.get::<_, String>(0))?;
+                let rows = stmt.query_map(params![pattern, limit, offset], |row| {
+                    row.get::<_, String>(0)
+                })?;
                 for row in rows {
                     out.push(serde_json::from_str(&row?)?);
                 }
             }
             None => {
-                let mut stmt =
-                    conn.prepare("SELECT data FROM history ORDER BY created_at DESC LIMIT ?1 OFFSET ?2")?;
+                let mut stmt = conn.prepare(
+                    "SELECT data FROM history ORDER BY created_at DESC LIMIT ?1 OFFSET ?2",
+                )?;
                 let rows = stmt.query_map(params![limit, offset], |row| row.get::<_, String>(0))?;
                 for row in rows {
                     out.push(serde_json::from_str(&row?)?);
@@ -538,5 +630,131 @@ impl Db {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db(tag: &str) -> (Db, DataPaths, PathBuf) {
+        let base = std::env::temp_dir().join(format!("apilite-db-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = DataPaths::from_base(base.clone()).unwrap();
+        let db = Db::open(&paths.db_path, &paths).unwrap();
+        (db, paths, base)
+    }
+
+    #[test]
+    fn seeds_only_once() {
+        let (db, paths, base) = temp_db("seed");
+        let collections = db.collections_list().unwrap();
+        assert_eq!(collections.len(), 1);
+        let id = collections[0]["id"].as_str().unwrap().to_string();
+        db.collection_delete(&id).unwrap();
+        drop(db);
+
+        let db = Db::open(&paths.db_path, &paths).unwrap();
+        assert!(db.collections_list().unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn encrypts_collection_secrets_at_rest() {
+        let (db, _paths, base) = temp_db("secret");
+        let data = json!({
+            "id": "",
+            "name": "带密钥",
+            "variables": [{"id": "v1", "key": "token", "value": "supersecret", "secret": true, "enabled": true}],
+            "folders": [{"id": "f1", "name": "子目录", "variables": [{"id": "v2", "key": "key2", "value": "nested", "secret": true}]}]
+        });
+        let saved = db.collection_save(data).unwrap();
+        let id = saved["id"].as_str().unwrap();
+        let raw: String = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT data FROM collections WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw.contains("dpapi:"));
+        assert!(!raw.contains("supersecret"));
+        assert!(!raw.contains("nested"));
+        let list = db.collections_list().unwrap();
+        let item = list.iter().find(|item| item["id"] == id).unwrap();
+        assert_eq!(item["variables"][0]["value"], "supersecret");
+        assert_eq!(item["folders"][0]["variables"][0]["value"], "nested");
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn creates_backup_file() {
+        let (db, paths, base) = temp_db("backup");
+        let backup = db.backup(&paths.backups_dir).unwrap();
+        assert!(backup.exists());
+        let list = Db::list_backups(&paths.backups_dir).unwrap();
+        assert_eq!(list.len(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn stores_and_searches_history() {
+        let (db, _paths, base) = temp_db("history");
+        db.history_add(json!({"method": "GET", "url": "https://example.com/one"}))
+            .unwrap();
+        db.history_add(json!({"method": "POST", "url": "https://example.com/two"}))
+            .unwrap();
+        let all = db.history_list(10, 0, None).unwrap();
+        assert_eq!(all.len(), 2);
+        let found = db.history_list(10, 0, Some("two")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["method"], "POST");
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn backs_up_before_v2_migration() {
+        let base = std::env::temp_dir().join(format!("apilite-db-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = DataPaths::from_base(base.clone()).unwrap();
+        {
+            let conn = Connection::open(&paths.db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE collections(id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE requests(id TEXT PRIMARY KEY, collection_id TEXT, folder_id TEXT, name TEXT, data TEXT, sort_order INTEGER, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE environments(id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE history(id TEXT PRIMARY KEY, data TEXT, created_at TEXT);
+                 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+            let data = json!({
+                "id": "c1",
+                "name": "旧集合",
+                "variables": [{"id": "v1", "key": "token", "value": "migrate-secret", "secret": true}]
+            });
+            conn.execute(
+                "INSERT INTO collections(id, name, data, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params!["c1", "旧集合", data.to_string(), "2026-01-01", "2026-01-01"],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&paths.db_path, &paths).unwrap();
+        let collections = db.collections_list().unwrap();
+        assert_eq!(collections[0]["variables"][0]["value"], "migrate-secret");
+        drop(db);
+        let backups: Vec<_> = std::fs::read_dir(&paths.backups_dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("pre-v2-"))
+            .collect();
+        assert!(!backups.is_empty());
+        let _ = std::fs::remove_dir_all(base);
     }
 }

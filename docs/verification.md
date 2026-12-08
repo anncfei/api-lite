@@ -1,16 +1,17 @@
-# v0.1.2 验证记录
+# v0.2.0 验证记录
 
-日期：2026-12-07
+日期：2026-12-08
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
 
 ## 构建
 
 | 项目 | 结果 |
 | --- | --- |
-| 安装包 | `release/ApiLite_0.1.2_x64-setup.exe` |
-| 大小 | 6,366,585 bytes（6.07 MiB） |
-| SHA-256 | `2097D7A3A8EA84589EAE1DE34DFB736DF8036F461F46FB1D6B90595B0FD5BA9F` |
-| 签名 | `release/ApiLite_0.1.2_x64-setup.exe.sig`（Tauri minisign） |
+| 安装包 | `src-tauri/target/release/bundle/nsis/ApiLite_0.2.0_x64-setup.exe` |
+| 大小 | 6,405,021 bytes（6.11 MiB） |
+| SHA-256 | `B50F1947D30F08E54EB659AB7BCCF8D20D8BCEC27E2BCEE181E11845B0F79D3C` |
+| 签名 | `ApiLite_0.2.0_x64-setup.exe.sig`（Tauri minisign） |
+| 本地 feed | `release/feed/latest.json` + `versions.json` |
 | 安装方式 | NSIS per-user，无 UAC；安装目录默认 `%LOCALAPPDATA%\ApiLite` |
 
 ## 自动化测试
@@ -18,37 +19,44 @@
 | 测试 | 结果 |
 | --- | --- |
 | `npm run typecheck` | 通过 |
-| `npm run test:web` | 10/10 通过（variables 4、curl 3、codegen 3） |
-| `npm run test:rust` | 7/7 通过（HTTP header/UTF-8、WS scheme、QuickJS 3、DPAPI） |
-| `npm run test:e2e` | 通过（真实安装版窗口，HTTP + WebSocket；`E2E_OK`） |
+| `npm run test:web` | 18/18 通过（request 8、variables 4、curl 3、codegen 3） |
+| `npm run test:rust` | 29/29 通过（HTTP 5、WS 1、脚本 7、DPAPI 3、存储 5、路径 6、迁移/备份） |
+| `cargo fmt --check` | 通过 |
+| `cargo clippy --all-targets -- -D warnings` | 通过 |
+| `npm run build:web` | 通过（CSS 50.67 kB / JS 1,099.62 kB，gzip 360.87 kB） |
+| `npm run test:e2e` | 4/4 通过（需先启动带 CDP 的窗口，见 README） |
 
-## 手工链路
+## v0.2.0 回归重点
 
-- HTTP GET/POST JSON、Query/Headers/Body、重定向、Cookie、SSE、响应 Pretty/Raw/HTML/Hex。
-- WebSocket 连接、文本收发、Ping/Pong。
-- QuickJS Pre-request/Tests，`pm.test`/Chai 断言、`pm.globals`。
-- 环境 secret 落库为 `dpapi:` 前缀密文。
-- cURL/HAR/Postman 导入，Postman/cURL 导出，多语言代码生成。
-- 安装版请求 `http://127.0.0.1:5901/echo` 返回 200；E2E 随机端口复测通过。
+- 脚本：`pm.response.text()`/`json()` 返回真实响应，非法 JSON 抛错，`pm.response.reason()` 可用。
+- GraphQL：variables 解析一次，空 variables 默认 `{}`；无效 variables 显式报错。
+- Content-Type：显式 `application/json`、自定义 multipart boundary 不被覆盖。
+- 错误终态：流读取失败/300 MB 超限/取消均只发一次错误事件，不追加 Done；前端忽略迟到事件。
+- 编码：UTF-8 BOM、UTF-16 BOM、GB18030 响应可正确预览。
+- 临时文件：文本响应结束即删除；二进制/超限保留；关闭标签与设置页可清理；启动清理 24 小时前残留。
+- 集合 secret：`collections.data` 中为 `dpapi:` 密文（含文件夹变量）；v1 库迁移前生成 `backups/pre-v2-*.db`。
+- 数据安全：备份恢复只接受 `backups` 目录内的 `.db`；`reveal_file` 仅允许数据目录内路径。
+- 稳定：客户端池 LRU 8；SSE 50 ms 合并刷新；关闭未保存标签二次确认；删除集合级联关闭标签。
 
-## 更新验收
+## 更新验收（已执行）
 
-1. 安装 0.1.1，启动后设置 → 更新 → 检查更新，提示“新版本 v0.1.2”。
-2. 点击“下载并安装”，应用退出、安装器接管、自动重启；`apilite.exe` FileVersion/ProductVersion = 0.1.2。
-3. UI 显示 `v0.1.2`，不再提示更新。
-4. 更新前备份生成：`%APPDATA%\ApiLite\backups\apilite-20261207-095121.db`。
-5. 数据保留：collections=1、requests=1、environments=1、history=1。
+1. 安装 v0.1.2（默认安装目录 `%LOCALAPPDATA%\ApiLite`），再覆盖安装 v0.2.0 安装包：版本 0.2.0，数据保留。
+2. 为验证应用内升级，构建 v0.1.3 测试包（`tauri.updatetest.conf.json`，本地 feed + 0.1.3），安装后启动。
+3. 设置 → 更新 → 检查更新，提示“新版本 v0.2.0”，并显示 CHANGELOG。
+4. 点击“下载并安装”：自动创建备份 `apilite-20261208-034359.db`，下载约 6.11 MB，被动安装器接管，应用自动重启。
+5. 更新后 `apilite.exe` FileVersion/ProductVersion = 0.2.0，UI 状态栏显示 v0.2.0。
+6. 数据保留：collections=1、requests=1、environments=1、history=5；`PRAGMA user_version=2`。
+7. 截图：`shots/update-020-available.png`、`shots/update-020-installing.png`、`shots/installed-020-main.png`。
+8. 测试配置与 0.1.3 产物不纳入发布；发布包仍使用占位 HTTPS endpoint，需替换为真实地址。
 
-## UI 0.1.2 验收
+## E2E
 
-- `src` 中 `<select>` 数量为 0；下拉框统一 Radix Select，深/浅主题、键盘导航、勾选正常。
-- 默认 `data-font-size="large"`，body 计算字号 14.7px；设置可切小/标准/大/特大并持久化。
-- 方法选择切 PATCH、环境选择切“无环境”再恢复“示例环境”，控制台无错误。
-- 截图：`shots/installed-012-main.png`、`shots/installed-012-settings.png`、`shots/ui-final.png`。
+`npm run test:e2e` 对安装版窗口执行 4 条链路，全部通过：HTTP、SSE 流式、取消请求、WebSocket 收发。截图 `shots/e2e-smoke.png`。
 
 ## 已知限制
 
-- 更新为完整安装包；Tauri Updater 不提供 blockmap/字节级差分。当前包约 6 MB。
+- 更新为完整安装包；Tauri Updater 不提供 blockmap/字节级差分。当前包约 6.11 MiB。
 - 安装包未做 Windows Authenticode 签名，SmartScreen 会提示。
-- 仅 Windows x64；OAuth2 客户端凭证/授权码、证书、HTTP/3、Runner 尚未实现。
+- 仅 Windows x64；OAuth2、证书、HTTP/3、Runner/CLI 尚未实现。
 - 更新源为静态 `latest.json`，不支持灰度/分渠道。
+- 手动响应编码选择未提供，当前自动识别 UTF-8/GB18030。
