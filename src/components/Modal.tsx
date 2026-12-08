@@ -29,8 +29,8 @@ export function Modal({ title, subtitle, onClose, children, footer, width = "max
       <div className={`panel slide-up flex max-h-[86vh] w-full ${width} flex-col overflow-hidden shadow-2xl`}>
         <div className="flex items-start justify-between border-b border-[var(--border)] px-5 py-4">
           <div>
-            <h2 className="text-[15px] font-semibold text-[var(--text)]">{title}</h2>
-            {subtitle ? <p className="mt-0.5 text-xs text-[var(--text-faint)]">{subtitle}</p> : null}
+            <h2 className="text-ui-lg font-semibold text-[var(--text)]">{title}</h2>
+            {subtitle ? <p className="mt-0.5 text-ui-sm text-[var(--text-faint)]">{subtitle}</p> : null}
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
             <X size={15} />

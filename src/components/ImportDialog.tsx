@@ -124,7 +124,7 @@ export function ImportDialog() {
           {tabMeta.map((item) => (
             <button
               key={item.value}
-              className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11px] ${tab === item.value ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`}
+              className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-ui-sm ${tab === item.value ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`}
               onClick={() => {
                 setTab(item.value);
                 setWarnings([]);
@@ -135,16 +135,16 @@ export function ImportDialog() {
             </button>
           ))}
         </div>
-        <div className="px-5 pt-3 text-[10.5px] leading-relaxed text-[var(--text-faint)]">{meta.hint}</div>
+        <div className="px-5 pt-3 text-ui-xs leading-relaxed text-[var(--text-faint)]">{meta.hint}</div>
         <textarea
-          className="input mx-5 mt-2 min-h-[250px] flex-1 resize-none font-mono text-[10.5px] leading-relaxed"
+          className="input mx-5 mt-2 min-h-[250px] flex-1 resize-none font-mono text-ui-xs leading-relaxed"
           value={text}
           onChange={(event) => setText(event.target.value)}
           placeholder={meta.placeholder}
           spellCheck={false}
         />
         {warnings.length ? (
-          <div className="mx-5 mt-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-300">
+          <div className="mx-5 mt-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-ui-xs leading-relaxed text-amber-300">
             {warnings.slice(0, 5).map((warning, index) => (
               <div key={`${warning}-${index}`}>{warning}</div>
             ))}

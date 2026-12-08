@@ -2,7 +2,7 @@
 
 ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman 类），使用 **Rust + Tauri 2** 构建，安装包约 **6 MB**，安装后约 **23 MB**。界面为中文、深浅双主题，数据全部保存在本机。
 
-![ApiLite 主界面](shots/dev.png)
+![ApiLite 主界面](shots/ui-final.png)
 
 ## 功能
 
@@ -16,7 +16,7 @@ ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman �
 - **代码生成**：cURL（bash/PowerShell）、JavaScript fetch、Python requests、Go net/http。
 - **网络**：代理、TLS 校验开关、HTTP/2、重定向控制、超时、取消、Cookie 持久化。
 - **桌面能力**：单实例、窗口状态记忆、开机自启、日志、备份/恢复、本地重置、更新检查与安装。
-- **UI**：命令面板（Ctrl+K）、快捷键、集合/历史搜索、可拖拽布局、SSE/WS 面板、设置页。
+- **UI**：命令面板（Ctrl+K）、快捷键、集合/历史搜索、可拖拽布局、SSE/WS 面板、设置页；统一 Radix 下拉框、界面字体大小（小/标准/大/特大，默认大）。
 
 ## 技术栈
 
@@ -78,14 +78,15 @@ npm run build
 # 更新签名：同名 .sig
 ```
 
-安装包为 per-user 安装，默认目录 `%LOCALAPPDATA%\ApiLite`，无需管理员权限；卸载保留用户数据。安装包未做 Windows Authenticode 签名，首次运行可能出现 SmartScreen 提示，选择“更多信息 → 仍要运行”。
+安装包为 per-user 安装，无需管理员权限；卸载保留用户数据。安装目录由安装器选择（默认通常为 `%LOCALAPPDATA%\ApiLite`）。安装包未做 Windows Authenticode 签名，首次运行可能出现 SmartScreen 提示，选择“更多信息 → 仍要运行”。
 
 ### 当前交付
 
-- 安装包：[release/ApiLite_0.1.1_x64-setup.exe](release/ApiLite_0.1.1_x64-setup.exe)（6.05 MiB）
-- 签名：[release/ApiLite_0.1.1_x64-setup.exe.sig](release/ApiLite_0.1.1_x64-setup.exe.sig)
-- SHA-256：`3EDE9917926D134965714F85201C8CFA92B4676CA1CA0D45E3F5EBC721AAF0BD`
-- 已验证：0.1.0 → 0.1.1 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.1.1。
+- 安装包：[GitHub Releases · v0.1.2](https://github.com/anncfei/api-lite/releases/tag/v0.1.2)（`ApiLite_0.1.2_x64-setup.exe`，6.07 MiB）
+- 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
+- SHA-256：`2097D7A3A8EA84589EAE1DE34DFB736DF8036F461F46FB1D6B90595B0FD5BA9F`
+- 已验证：0.1.0 → 0.1.1 → 0.1.2 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.1.2。
+- 0.1.2 重点：全部下拉框替换为统一 Radix Select；界面字体整体放大并支持四档缩放。
 
 ## 更新发布
 

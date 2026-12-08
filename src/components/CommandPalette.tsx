@@ -43,13 +43,13 @@ export function CommandPalette() {
       <Command label="命令面板" className="panel slide-up w-full max-w-[560px] overflow-hidden shadow-2xl" loop>
         <div className="flex items-center gap-2 border-b border-[var(--border)] px-3.5">
           <Search size={14} className="shrink-0 text-[var(--text-faint)]" />
-          <Command.Input ref={inputRef} placeholder="搜索请求或输入命令…" className="h-11 min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]" />
+          <Command.Input ref={inputRef} placeholder="搜索请求或输入命令…" className="h-11 min-w-0 flex-1 bg-transparent text-ui-base text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]" />
           <kbd className="kbd">Esc</kbd>
         </div>
         <Command.List className="max-h-[380px] overflow-auto scroll-thin p-1.5">
-          <Command.Empty className="px-3 py-8 text-center text-[11px] text-[var(--text-faint)]">没有匹配结果</Command.Empty>
+          <Command.Empty className="px-3 py-8 text-center text-ui-sm text-[var(--text-faint)]">没有匹配结果</Command.Empty>
 
-          <Command.Group heading="操作" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
+          <Command.Group heading="操作" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-ui-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
             <Item onSelect={() => run(() => newRequest())} icon={<Plus size={13} />} label="新建请求" hint="Ctrl T" />
             <Item onSelect={() => run(() => setImportOpen(true))} icon={<Import size={13} />} label="导入 cURL / HAR / Postman" />
             <Item onSelect={() => run(() => setEnvOpen(true))} icon={<SlidersHorizontal size={13} />} label="管理环境变量" />
@@ -62,7 +62,7 @@ export function CommandPalette() {
           </Command.Group>
 
           {requests.length ? (
-            <Command.Group heading="请求" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
+            <Command.Group heading="请求" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-ui-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
               {requests.map((request) => (
                 <Item key={request.id} value={`${request.method} ${request.name} ${request.url}`} onSelect={() => run(() => openRequest(request.id))} icon={<FolderPlus size={13} />} label={request.name || "未命名请求"} hint={request.method} />
               ))}
@@ -70,7 +70,7 @@ export function CommandPalette() {
           ) : null}
 
           {history.length ? (
-            <Command.Group heading="最近" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[9px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
+            <Command.Group heading="最近" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-ui-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
               {history.slice(0, 6).map((entry) => (
                 <Item key={entry.id} value={`${entry.method} ${entry.name} ${entry.url}`} onSelect={() => run(() => openHistory(entry))} icon={<Clock3 size={13} />} label={entry.name || entry.url} hint={entry.method} />
               ))}
@@ -87,11 +87,11 @@ function Item({ onSelect, icon, label, hint, value }: { onSelect: () => void; ic
     <Command.Item
       value={value ?? label}
       onSelect={onSelect}
-      className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[11px] text-[var(--text-soft)] outline-none data-[selected=true]:bg-[var(--panel-3)] data-[selected=true]:text-[var(--text)]"
+      className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-ui-sm text-[var(--text-soft)] outline-none data-[selected=true]:bg-[var(--panel-3)] data-[selected=true]:text-[var(--text)]"
     >
       <span className="text-[var(--text-faint)]">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {hint ? <span className="font-mono text-[9px] text-[var(--text-faint)]">{hint}</span> : null}
+      {hint ? <span className="font-mono text-ui-xs text-[var(--text-faint)]">{hint}</span> : null}
     </Command.Item>
   );
 }

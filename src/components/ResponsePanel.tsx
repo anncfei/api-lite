@@ -49,7 +49,7 @@ export function ResponsePanel({ tab }: { tab: RequestTab }) {
 
   if (!response) {
     return (
-      <div className="flex h-[170px] shrink-0 items-center justify-center border-t border-[var(--border)] bg-[var(--panel)] text-[11px] text-[var(--text-faint)]">
+      <div className="flex h-[170px] shrink-0 items-center justify-center border-t border-[var(--border)] bg-[var(--panel)] text-ui-sm text-[var(--text-faint)]">
         发送请求后，响应会显示在这里
       </div>
     );
@@ -60,25 +60,25 @@ export function ResponsePanel({ tab }: { tab: RequestTab }) {
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[var(--border)] px-3">
         <div className="flex items-center gap-2">
           {response.loading ? (
-            <span className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-soft)]">
+            <span className="flex items-center gap-1.5 text-ui-xs text-[var(--text-soft)]">
               <Loader2 size={12} className="animate-spin" /> 请求中
             </span>
           ) : response.error ? (
-            <span className="flex items-center gap-1.5 text-[10.5px] text-[var(--danger)]">
+            <span className="flex items-center gap-1.5 text-ui-xs text-[var(--danger)]">
               <AlertTriangle size={12} /> {response.cancelled ? "已取消" : "请求失败"}
             </span>
           ) : (
-            <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${statusColor(response.status)}`}>
+            <span className={`rounded px-1.5 py-0.5 font-mono text-ui-xs font-bold ${statusColor(response.status)}`}>
               {response.status || 0} {response.statusText}
             </span>
           )}
           {!response.error && !response.loading ? (
-            <span className="text-[10px] text-[var(--text-faint)]">
+            <span className="text-ui-xs text-[var(--text-faint)]">
               {formatDuration(elapsed)} · {formatBytes(response.size)}
               {response.truncated ? " · 已截断" : ""}
             </span>
           ) : null}
-          {response.httpVersion ? <span className="chip text-[9px]">{response.httpVersion}</span> : null}
+          {response.httpVersion ? <span className="chip text-ui-xs">{response.httpVersion}</span> : null}
         </div>
 
         <div className="ml-auto flex items-center gap-0.5">
@@ -125,7 +125,7 @@ export function ResponsePanel({ tab }: { tab: RequestTab }) {
                   {isHtml ? <ViewButton active={bodyView === "preview"} onClick={() => setBodyView("preview")} label="Preview" /> : null}
                 </>
               ) : null}
-              <span className="ml-auto max-w-[45%] truncate font-mono text-[9px] text-[var(--text-faint)]">{contentType || "—"}</span>
+              <span className="ml-auto max-w-[45%] truncate font-mono text-ui-xs text-[var(--text-faint)]">{contentType || "—"}</span>
             </div>
             <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto scroll-thin">
               {response.error ? <ErrorBlock message={response.error} cancelled={Boolean(response.cancelled)} /> : null}
@@ -136,7 +136,7 @@ export function ResponsePanel({ tab }: { tab: RequestTab }) {
                 bodyView === "preview" && isHtml ? (
                   <iframe title="HTML 预览" sandbox="" srcDoc={response.text} className="h-full min-h-[260px] w-full bg-white" />
                 ) : (
-                  <pre className="response-pre whitespace-pre-wrap break-words px-3 py-2 text-[11px] leading-[1.6]">
+                  <pre className="response-pre whitespace-pre-wrap break-words px-3 py-2 text-ui-sm leading-[1.6]">
                     {bodyView === "pretty" ? prettyJson(response.text) : response.text || (response.loading ? "等待响应数据…" : "")}
                   </pre>
                 )
@@ -156,9 +156,9 @@ export function ResponsePanel({ tab }: { tab: RequestTab }) {
 
 function Tab({ active, onClick, label, count, bad }: { active: boolean; onClick: () => void; label: string; count?: number; bad?: boolean }) {
   return (
-    <button className={`relative flex h-8 items-center gap-1 px-2 text-[10.5px] ${active ? "text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={onClick}>
+    <button className={`relative flex h-8 items-center gap-1 px-2 text-ui-xs ${active ? "text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={onClick}>
       {label}
-      {typeof count === "number" && count > 0 ? <span className={`rounded px-1 text-[9px] ${bad ? "bg-[var(--danger)]/15 text-[var(--danger)]" : "bg-[var(--panel-3)] text-[var(--text-soft)]"}`}>{count}</span> : null}
+      {typeof count === "number" && count > 0 ? <span className={`rounded px-1 text-ui-xs ${bad ? "bg-[var(--danger)]/15 text-[var(--danger)]" : "bg-[var(--panel-3)] text-[var(--text-soft)]"}`}>{count}</span> : null}
       {active ? <span className="absolute inset-x-1 bottom-0 h-px bg-[var(--accent)]" /> : null}
     </button>
   );
@@ -166,7 +166,7 @@ function Tab({ active, onClick, label, count, bad }: { active: boolean; onClick:
 
 function ViewButton({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
   return (
-    <button className={`h-5 rounded px-1.5 text-[9.5px] ${active ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={onClick}>
+    <button className={`h-5 rounded px-1.5 text-ui-xs ${active ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={onClick}>
       {label}
     </button>
   );
@@ -174,11 +174,11 @@ function ViewButton({ active, onClick, label }: { active: boolean; onClick: () =
 
 function ErrorBlock({ message, cancelled }: { message: string; cancelled: boolean }) {
   return (
-    <div className="m-3 flex items-start gap-2 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger)]/8 px-3 py-2 text-[11px] text-[var(--danger)]">
+    <div className="m-3 flex items-start gap-2 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger)]/8 px-3 py-2 text-ui-sm text-[var(--danger)]">
       <AlertTriangle size={13} className="mt-0.5 shrink-0" />
       <div>
         <div className="font-medium">{cancelled ? "请求已取消" : "请求失败"}</div>
-        <div className="mt-0.5 whitespace-pre-wrap break-words font-mono text-[10px] opacity-90">{message}</div>
+        <div className="mt-0.5 whitespace-pre-wrap break-words font-mono text-ui-xs opacity-90">{message}</div>
       </div>
     </div>
   );
@@ -187,7 +187,7 @@ function ErrorBlock({ message, cancelled }: { message: string; cancelled: boolea
 function HeadersTable({ headers }: { headers: KeyValue[] }) {
   return (
     <div className="h-full overflow-auto scroll-thin">
-      <table className="w-full border-collapse text-[10.5px]">
+      <table className="w-full border-collapse text-ui-xs">
         <tbody>
           {headers.map((header, index) => (
             <tr key={`${header.key}-${index}`} className="border-b border-[var(--border)]/60">
@@ -207,11 +207,11 @@ function HeadersTable({ headers }: { headers: KeyValue[] }) {
 }
 
 function CookiesTable({ cookies }: { cookies: Array<{ name: string; value: string; path: string; domain: string; expires: string; secure: boolean; httpOnly: boolean }> }) {
-  if (!cookies.length) return <div className="px-3 py-4 text-[11px] text-[var(--text-faint)]">没有 Set-Cookie 响应头</div>;
+  if (!cookies.length) return <div className="px-3 py-4 text-ui-sm text-[var(--text-faint)]">没有 Set-Cookie 响应头</div>;
   return (
     <div className="h-full overflow-auto scroll-thin">
-      <table className="w-full border-collapse text-[10.5px]">
-        <thead className="sticky top-0 bg-[var(--panel)] text-[9px] text-[var(--text-faint)]">
+      <table className="w-full border-collapse text-ui-xs">
+        <thead className="sticky top-0 bg-[var(--panel)] text-ui-xs text-[var(--text-faint)]">
           <tr>
             <th className="px-3 py-1.5 text-left font-medium">名称</th>
             <th className="px-3 py-1.5 text-left font-medium">值</th>
@@ -227,7 +227,7 @@ function CookiesTable({ cookies }: { cookies: Array<{ name: string; value: strin
               <td className="max-w-[300px] truncate px-3 py-1.5 font-mono text-[var(--text-soft)]" title={cookie.value}>{cookie.value}</td>
               <td className="px-3 py-1.5 font-mono text-[var(--text-faint)]">{cookie.domain || "—"}</td>
               <td className="px-3 py-1.5 font-mono text-[var(--text-faint)]">{cookie.path || "/"}</td>
-              <td className="px-3 py-1.5 text-[9px] text-[var(--text-faint)]">{cookie.secure ? "Secure " : ""}{cookie.httpOnly ? "HttpOnly " : ""}{cookie.expires ? `Expires ${cookie.expires}` : ""}</td>
+              <td className="px-3 py-1.5 text-ui-xs text-[var(--text-faint)]">{cookie.secure ? "Secure " : ""}{cookie.httpOnly ? "HttpOnly " : ""}{cookie.expires ? `Expires ${cookie.expires}` : ""}</td>
             </tr>
           ))}
         </tbody>
@@ -238,7 +238,7 @@ function CookiesTable({ cookies }: { cookies: Array<{ name: string; value: strin
 
 function TestsList({ tests }: { tests: TestResult[] }) {
   if (!tests.length) {
-    return <div className="px-3 py-4 text-[11px] text-[var(--text-faint)]">没有测试结果。在 Scripts → Tests 中编写 pm.test 断言。</div>;
+    return <div className="px-3 py-4 text-ui-sm text-[var(--text-faint)]">没有测试结果。在 Scripts → Tests 中编写 pm.test 断言。</div>;
   }
   return (
     <div className="h-full overflow-auto scroll-thin p-2">
@@ -248,8 +248,8 @@ function TestsList({ tests }: { tests: TestResult[] }) {
             {test.passed ? <Check size={10} /> : <X size={10} />}
           </span>
           <div className="min-w-0">
-            <div className="text-[10.5px] text-[var(--text)]">{test.name || "未命名测试"}</div>
-            {test.error ? <div className="mt-0.5 whitespace-pre-wrap break-words font-mono text-[9.5px] text-[var(--danger)]">{test.error}</div> : null}
+            <div className="text-ui-xs text-[var(--text)]">{test.name || "未命名测试"}</div>
+            {test.error ? <div className="mt-0.5 whitespace-pre-wrap break-words font-mono text-ui-xs text-[var(--danger)]">{test.error}</div> : null}
           </div>
         </div>
       ))}
@@ -268,8 +268,8 @@ function Timeline({ response }: { response: NonNullable<RequestTab["response"]> 
         {rows.map((row) => (
           <div key={row.label} className="relative mb-4">
             <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full border border-[var(--accent)] bg-[var(--panel)]" />
-            <div className="text-[10.5px] text-[var(--text)]">{row.label}</div>
-            <div className="mt-0.5 text-[9.5px] text-[var(--text-faint)]">
+            <div className="text-ui-xs text-[var(--text)]">{row.label}</div>
+            <div className="mt-0.5 text-ui-xs text-[var(--text-faint)]">
               {new Date(row.time).toLocaleTimeString()} {row.detail}
             </div>
           </div>
@@ -287,8 +287,8 @@ function Timeline({ response }: { response: NonNullable<RequestTab["response"]> 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-md border border-[var(--border)] px-2.5 py-1.5">
-      <div className="text-[9px] text-[var(--text-faint)]">{label}</div>
-      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-soft)]">{value}</div>
+      <div className="text-ui-xs text-[var(--text-faint)]">{label}</div>
+      <div className="mt-0.5 font-mono text-ui-xs text-[var(--text-soft)]">{value}</div>
     </div>
   );
 }
@@ -299,16 +299,16 @@ function SseView({ text, loading }: { text: string; loading: boolean }) {
     <div className="p-2">
       {events.map((event, index) => (
         <div key={`${event.id}-${index}`} className="mb-1.5 rounded-md border border-[var(--border)] bg-[var(--panel-2)] px-2.5 py-1.5">
-          <div className="flex items-center gap-2 text-[9px] text-[var(--text-faint)]">
+          <div className="flex items-center gap-2 text-ui-xs text-[var(--text-faint)]">
             <span className="rounded bg-[var(--accent)]/10 px-1 py-0.5 font-mono text-[var(--accent)]">{event.event || "message"}</span>
             {event.id ? <span>id: {event.id}</span> : null}
             <span className="ml-auto">{event.retry ? `retry ${event.retry}ms` : ""}</span>
           </div>
-          <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[10px] text-[var(--text-soft)]">{event.data}</pre>
+          <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-ui-xs text-[var(--text-soft)]">{event.data}</pre>
         </div>
       ))}
-      {!events.length ? <div className="px-2 py-3 text-[10.5px] text-[var(--text-faint)]">{loading ? "等待 SSE 事件…" : "未解析到事件"}</div> : null}
-      {loading ? <div className="px-2 py-1 text-[9px] text-[var(--text-faint)]">流式接收中…</div> : null}
+      {!events.length ? <div className="px-2 py-3 text-ui-xs text-[var(--text-faint)]">{loading ? "等待 SSE 事件…" : "未解析到事件"}</div> : null}
+      {loading ? <div className="px-2 py-1 text-ui-xs text-[var(--text-faint)]">流式接收中…</div> : null}
     </div>
   );
 }
@@ -356,7 +356,7 @@ function HexView({ chunks }: { chunks: Uint8Array[] }) {
   const bytes = useMemo(() => mergeBytes(chunks), [chunks]);
   return (
     <div className="p-2">
-      <pre className="response-pre whitespace-pre-wrap break-all px-2 py-1 text-[10px] leading-[1.7]">{bytesToHex(bytes.slice(0, 4096))}{bytes.length > 4096 ? "\n\n… 仅显示前 4KB，可下载完整响应" : ""}</pre>
+      <pre className="response-pre whitespace-pre-wrap break-all px-2 py-1 text-ui-xs leading-[1.7]">{bytesToHex(bytes.slice(0, 4096))}{bytes.length > 4096 ? "\n\n… 仅显示前 4KB，可下载完整响应" : ""}</pre>
     </div>
   );
 }

@@ -47,6 +47,12 @@ export default function App() {
   }, [settings.theme, settings.compact]);
 
   useEffect(() => {
+    const value = String(settings.fontScale ?? "large");
+    const allowed = ["small", "normal", "large", "xlarge"];
+    document.documentElement.dataset.fontSize = allowed.includes(value) ? value : "large";
+  }, [settings.fontScale]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
       if (!mod) return;
@@ -106,7 +112,7 @@ export default function App() {
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-300 to-emerald-600 text-2xl font-black text-emerald-950 shadow-[0_10px_40px_rgba(52,211,153,0.25)]">
           A
         </div>
-        <div className="text-[12px] text-[var(--text-soft)]">正在加载 ApiLite…</div>
+        <div className="text-ui-base text-[var(--text-soft)]">正在加载 ApiLite…</div>
         <div className="h-0.5 w-36 overflow-hidden rounded bg-[var(--panel-3)]">
           <div className="h-full w-1/2 animate-pulse rounded bg-[var(--accent)]" />
         </div>
@@ -117,12 +123,12 @@ export default function App() {
   if (bootError) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[var(--bg)] px-6 text-center">
-        <div className="text-sm font-medium text-[var(--danger)]">ApiLite 启动失败</div>
-        <div className="max-w-lg rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4 py-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-soft)]">{bootError}</div>
+        <div className="text-ui-base font-medium text-[var(--danger)]">ApiLite 启动失败</div>
+        <div className="max-w-lg rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4 py-3 font-mono text-ui-xs leading-relaxed text-[var(--text-soft)]">{bootError}</div>
         <button className="btn btn-primary" onClick={() => window.location.reload()}>
           重新加载
         </button>
-        <div className="text-[10px] text-[var(--text-faint)]">数据目录：{info?.dataDir ?? "—"}</div>
+        <div className="text-ui-xs text-[var(--text-faint)]">数据目录：{info?.dataDir ?? "—"}</div>
       </div>
     );
   }
@@ -137,7 +143,7 @@ export default function App() {
         <div className="min-h-0 flex-1">
           <RequestPanel />
         </div>
-        <div className="flex h-[24px] shrink-0 items-center gap-3 border-t border-[var(--border)] bg-[var(--panel-2)] px-3 text-[9px] text-[var(--text-faint)]">
+        <div className="flex h-[24px] shrink-0 items-center gap-3 border-t border-[var(--border)] bg-[var(--panel-2)] px-3 text-ui-xs text-[var(--text-faint)]">
           <span className="flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> 本地模式
           </span>

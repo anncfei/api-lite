@@ -20,6 +20,7 @@ import { useAppStore } from "../store";
 import type { Collection, RequestDoc } from "../types";
 import { formatDuration, methodColor, timeAgo, truncate } from "../lib/utils";
 import { Modal } from "./Modal";
+import { Select } from "./Select";
 
 interface CollectionWithRequests extends Collection {
   requests?: RequestDoc[];
@@ -119,20 +120,20 @@ export function Sidebar() {
           A
         </div>
         <div className="min-w-0 leading-tight">
-          <div className="truncate text-[13px] font-semibold tracking-wide">ApiLite</div>
-          <div className="truncate text-[10px] text-[var(--text-faint)]">本地 API 工作台</div>
+          <div className="truncate text-ui-md font-semibold tracking-wide">ApiLite</div>
+          <div className="truncate text-ui-xs text-[var(--text-faint)]">本地 API 工作台</div>
         </div>
       </div>
 
       <div className="mx-3 mt-2 flex rounded-lg bg-[var(--panel-2)] p-0.5">
         <button
-          className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md text-[11px] transition ${sidebarTab === "collections" ? "bg-[var(--panel)] text-[var(--text)] shadow-sm" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`}
+          className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md text-ui-sm transition ${sidebarTab === "collections" ? "bg-[var(--panel)] text-[var(--text)] shadow-sm" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`}
           onClick={() => setSidebarTab("collections")}
         >
           <Layers size={12} /> 集合
         </button>
         <button
-          className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md text-[11px] transition ${sidebarTab === "history" ? "bg-[var(--panel)] text-[var(--text)] shadow-sm" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`}
+          className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md text-ui-sm transition ${sidebarTab === "history" ? "bg-[var(--panel)] text-[var(--text)] shadow-sm" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`}
           onClick={() => setSidebarTab("history")}
         >
           <History size={12} /> 历史
@@ -149,7 +150,7 @@ export function Sidebar() {
               else setSearch(event.target.value);
             }}
             placeholder={sidebarTab === "history" ? "搜索历史…" : "搜索集合或请求…"}
-            className="input h-7 pl-7 pr-7 text-[11px]"
+            className="input h-7 pl-7 pr-7 text-ui-sm"
           />
           {(sidebarTab === "history" ? historySearch : search) ? (
             <button
@@ -165,7 +166,7 @@ export function Sidebar() {
       {sidebarTab === "collections" ? (
         <>
           <div className="flex items-center gap-1 px-3 py-1.5">
-            <button className="btn h-7 flex-1 justify-start px-2 text-[11px]" onClick={() => setCollectionModal(true)}>
+            <button className="btn h-7 flex-1 justify-start px-2 text-ui-sm" onClick={() => setCollectionModal(true)}>
               <Plus size={13} /> 新建集合
             </button>
             <button className="icon-btn h-7 w-7" onClick={() => setImportOpen(true)} title="导入 cURL / HAR / Postman">
@@ -177,7 +178,7 @@ export function Sidebar() {
           </div>
           <div className="min-h-0 flex-1 overflow-auto scroll-thin px-2 pb-2">
             {filteredCollections.length === 0 ? (
-              <div className="px-3 py-8 text-center text-[11px] leading-relaxed text-[var(--text-faint)]">
+              <div className="px-3 py-8 text-center text-ui-sm leading-relaxed text-[var(--text-faint)]">
                 还没有集合
                 <br />
                 新建集合，或从 cURL / HAR / Postman 导入
@@ -208,16 +209,16 @@ export function Sidebar() {
       ) : (
         <>
           <div className="flex items-center justify-between px-3 py-1.5">
-            <span className="text-[10px] text-[var(--text-faint)]">{history.length} 条最近请求</span>
+            <span className="text-ui-xs text-[var(--text-faint)]">{history.length} 条最近请求</span>
             {history.length > 0 ? (
-              <button className="text-[10px] text-[var(--text-faint)] hover:text-[var(--danger)]" onClick={() => window.confirm("清空全部历史？") && void clearHistory()}>
+              <button className="text-ui-xs text-[var(--text-faint)] hover:text-[var(--danger)]" onClick={() => window.confirm("清空全部历史？") && void clearHistory()}>
                 清空
               </button>
             ) : null}
           </div>
           <div className="min-h-0 flex-1 overflow-auto scroll-thin px-2 pb-2">
             {filteredHistory.length === 0 ? (
-              <div className="px-3 py-8 text-center text-[11px] text-[var(--text-faint)]">暂无历史请求</div>
+              <div className="px-3 py-8 text-center text-ui-sm text-[var(--text-faint)]">暂无历史请求</div>
             ) : (
               filteredHistory.map((entry) => (
                 <button
@@ -227,10 +228,10 @@ export function Sidebar() {
                 >
                   <div className="flex w-full items-center gap-1.5">
                     <span className={`method-badge shrink-0 ${methodColor(entry.method)}`}>{entry.method}</span>
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text)]">{entry.name || entry.url}</span>
-                    <span className={`shrink-0 font-mono text-[10px] ${entry.status >= 400 ? "text-rose-400" : entry.status >= 300 ? "text-amber-400" : "text-emerald-400"}`}>{entry.status || "ERR"}</span>
+                    <span className="min-w-0 flex-1 truncate text-ui-sm text-[var(--text)]">{entry.name || entry.url}</span>
+                    <span className={`shrink-0 font-mono text-ui-xs ${entry.status >= 400 ? "text-rose-400" : entry.status >= 300 ? "text-amber-400" : "text-emerald-400"}`}>{entry.status || "ERR"}</span>
                   </div>
-                  <div className="flex w-full items-center gap-2 pl-0.5 text-[9.5px] text-[var(--text-faint)]">
+                  <div className="flex w-full items-center gap-2 pl-0.5 text-ui-xs text-[var(--text-faint)]">
                     <span className="min-w-0 flex-1 truncate">{truncate(entry.url, 46)}</span>
                     <span>{formatDuration(entry.durationMs)}</span>
                     <span>{timeAgo(entry.createdAt)}</span>
@@ -245,24 +246,22 @@ export function Sidebar() {
       <div className="border-t border-[var(--border)] p-2.5">
         <div className="mb-1.5 flex items-center gap-1.5">
           <Globe2 size={13} className="shrink-0 text-[var(--accent)]" />
-          <select
-            className="select h-8 min-w-0 flex-1 text-[11px]"
-            value={String(settings.activeEnvId ?? "")}
-            onChange={(event) => void setActiveEnv(event.target.value)}
-          >
-            <option value="">无环境</option>
-            {environments.map((environment) => (
-              <option key={environment.id} value={environment.id}>
-                {environment.name}
-              </option>
-            ))}
-          </select>
+          <Select
+            className="min-w-0 flex-1"
+            value={settings.activeEnvId ? String(settings.activeEnvId) : "__none__"}
+            onChange={(value) => void setActiveEnv(value === "__none__" ? "" : value)}
+            options={[
+              { value: "__none__", label: "无环境" },
+              ...environments.map((environment) => ({ value: environment.id, label: environment.name })),
+            ]}
+            ariaLabel="当前环境"
+          />
           <button className="icon-btn h-8 w-8" title="管理环境" onClick={() => setEnvOpen(true)}>
             <Plus size={14} />
           </button>
         </div>
         <div className="flex items-center justify-between px-1">
-          <span className="text-[9.5px] text-[var(--text-faint)]">
+          <span className="text-ui-xs text-[var(--text-faint)]">
             {environments.length} 个环境 · {requests.length} 个请求
           </span>
           <button className="icon-btn h-7 w-7" title="设置" onClick={() => setSettingsOpen(true)}>
@@ -289,11 +288,11 @@ export function Sidebar() {
         >
           <div className="space-y-3">
             <label className="block">
-              <span className="mb-1 block text-[11px] text-[var(--text-soft)]">名称</span>
+              <span className="mb-1 block text-ui-sm text-[var(--text-soft)]">名称</span>
               <input autoFocus className="input" value={collectionName} onChange={(event) => setCollectionName(event.target.value)} placeholder="例如：用户服务" onKeyDown={(event) => event.key === "Enter" && void submitCollection()} />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[11px] text-[var(--text-soft)]">描述（可选）</span>
+              <span className="mb-1 block text-ui-sm text-[var(--text-soft)]">描述（可选）</span>
               <input className="input" value={collectionDescription} onChange={(event) => setCollectionDescription(event.target.value)} placeholder="这个集合是做什么的" />
             </label>
           </div>
@@ -344,8 +343,8 @@ function CollectionTree({
         className={`group flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-1.5 ${isActive ? "bg-[color-mix(in_srgb,var(--accent)_10%,var(--panel-3))]" : "hover:bg-[var(--panel-3)]"}`}
         onClick={() => request.id && onOpen(request.id)}
       >
-        <span className={`method-badge h-[17px] min-w-[36px] text-[8.5px] ${methodColor(request.method)}`}>{request.method}</span>
-        <span className={`min-w-0 flex-1 truncate text-[11px] ${isActive ? "text-[var(--text)]" : "text-[var(--text-soft)]"}`}>{request.name}</span>
+        <span className={`method-badge h-[19px] min-w-[40px] text-ui-2xs ${methodColor(request.method)}`}>{request.method}</span>
+        <span className={`min-w-0 flex-1 truncate text-ui-sm ${isActive ? "text-[var(--text)]" : "text-[var(--text-soft)]"}`}>{request.name}</span>
         <button
           className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100"
           onClick={(event) => {
@@ -366,7 +365,7 @@ function CollectionTree({
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </button>
         {expanded ? <FolderOpen size={13} className="text-[var(--accent)]" /> : <Folder size={13} className="text-[var(--text-faint)]" />}
-        <button className="min-w-0 flex-1 truncate text-left text-[11.5px] font-medium text-[var(--text-soft)]" onClick={onToggle}>
+        <button className="min-w-0 flex-1 truncate text-left text-ui-sm font-medium text-[var(--text-soft)]" onClick={onToggle}>
           {collection.name}
         </button>
         <button className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100" onClick={onNew} title="新建请求">
@@ -384,14 +383,14 @@ function CollectionTree({
             if (folderRequests.length === 0) return null;
             return (
               <div key={folder.id}>
-                <div className="flex h-6 items-center gap-1 px-1.5 text-[10px] text-[var(--text-faint)]">
+                <div className="flex h-6 items-center gap-1 px-1.5 text-ui-xs text-[var(--text-faint)]">
                   <Folder size={11} /> {folder.name}
                 </div>
                 <div className="ml-1.5">{folderRequests.map(renderRequest)}</div>
               </div>
             );
           })}
-          {requests.length === 0 ? <div className="px-2 py-1 text-[10px] text-[var(--text-faint)]">空集合</div> : null}
+          {requests.length === 0 ? <div className="px-2 py-1 text-ui-xs text-[var(--text-faint)]">空集合</div> : null}
         </div>
       ) : null}
     </div>

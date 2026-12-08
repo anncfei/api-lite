@@ -21,7 +21,7 @@ export function RequestSettingsEditor({ settings, onChange }: RequestSettingsEdi
           <input className="input" type="number" min={0} max={30} value={settings.maxRedirects} onChange={(event) => patch({ maxRedirects: Number(event.target.value) || 0 })} />
         </Field>
         <Field label="代理">
-          <input className="input font-mono text-[11px]" value={settings.proxy ?? ""} onChange={(event) => patch({ proxy: event.target.value })} placeholder="http://127.0.0.1:7890 或 socks5://…" />
+          <input className="input font-mono text-ui-sm" value={settings.proxy ?? ""} onChange={(event) => patch({ proxy: event.target.value })} placeholder="http://127.0.0.1:7890 或 socks5://…" />
         </Field>
       </div>
 
@@ -31,7 +31,7 @@ export function RequestSettingsEditor({ settings, onChange }: RequestSettingsEdi
         <Toggle checked={settings.http2} onChange={(value) => patch({ http2: value })} label="优先使用 HTTP/2" hint="服务端不支持时自动回退 HTTP/1.1" />
       </div>
 
-      <div className="mt-5 max-w-2xl rounded-lg border border-[var(--border)] bg-[var(--panel-2)] px-3 py-2.5 text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+      <div className="mt-5 max-w-2xl rounded-lg border border-[var(--border)] bg-[var(--panel-2)] px-3 py-2.5 text-ui-xs leading-relaxed text-[var(--text-faint)]">
         每个请求可单独覆盖这些设置。代理也会应用于此请求中的 WebSocket 连接（v0.1 仅 HTTP 代理）。
       </div>
     </div>
@@ -41,7 +41,7 @@ export function RequestSettingsEditor({ settings, onChange }: RequestSettingsEdi
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-[11px] text-[var(--text-soft)]">{label}</span>
+      <span className="mb-1 block text-ui-sm text-[var(--text-soft)]">{label}</span>
       {children}
     </label>
   );
@@ -52,8 +52,8 @@ function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange
     <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-transparent px-1 py-1 hover:border-[var(--border)]">
       <input type="checkbox" className="mt-0.5 h-3.5 w-3.5 accent-[var(--accent)]" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       <span>
-        <span className="block text-[11px] text-[var(--text)]">{label}</span>
-        {hint ? <span className="mt-0.5 block text-[10px] text-[var(--text-faint)]">{hint}</span> : null}
+        <span className="block text-ui-sm text-[var(--text)]">{label}</span>
+        {hint ? <span className="mt-0.5 block text-ui-xs text-[var(--text-faint)]">{hint}</span> : null}
       </span>
     </label>
   );

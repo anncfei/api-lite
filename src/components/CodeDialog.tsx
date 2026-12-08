@@ -39,12 +39,12 @@ export function CodeDialog() {
       <div className="flex min-h-[400px] flex-col">
         <div className="mb-2 flex flex-wrap items-center gap-1">
           {languages.map((item) => (
-            <button key={item} className={`h-6 rounded-md px-2 text-[10px] ${language === item ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={() => setLanguage(item)}>
+            <button key={item} className={`h-6 rounded-md px-2 text-ui-xs ${language === item ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={() => setLanguage(item)}>
               {codeLanguageLabels[item]}
             </button>
           ))}
           <button
-            className="btn btn-outline ml-auto h-6 px-2 text-[10px]"
+            className="btn btn-outline ml-auto h-6 px-2 text-ui-xs"
             onClick={() => {
               void copyText(code).then(() => {
                 setCopied(true);
@@ -59,7 +59,7 @@ export function CodeDialog() {
         <div className="min-h-0 flex-1">
           <CodeEditor value={code} onChange={() => undefined} language={language === "fetch" ? "javascript" : "text"} readOnly />
         </div>
-        <div className="mt-2 text-[9.5px] leading-relaxed text-[var(--text-faint)]">
+        <div className="mt-2 text-ui-xs leading-relaxed text-[var(--text-faint)]">
           已解析变量并使用当前环境值。敏感变量会按原样出现，复制分享前请检查。
         </div>
       </div>

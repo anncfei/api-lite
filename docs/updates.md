@@ -9,7 +9,7 @@ ApiLite 使用 Tauri v2 官方 Updater：Windows 上生成 NSIS 安装包和 `.s
 下文用 `%WORKSPACE%` 指代 `WORKSPACE` 环境变量指向的工具链根目录（`scripts/with-msvc.ps1` 从该变量读取密钥与工具路径）。
 
 ```powershell
-npx tauri signer generate -w %WORKSPACE%\tauri-keys\apilite.key
+npx tauri signer generate -w "$env:WORKSPACE\tauri-keys\apilite.key"
 ```
 
 - 私钥：`%WORKSPACE%\tauri-keys\apilite.key`（不要提交到 git）
@@ -32,7 +32,7 @@ src-tauri/target/release/bundle/nsis/ApiLite_<version>_x64-setup.exe
 src-tauri/target/release/bundle/nsis/ApiLite_<version>_x64-setup.exe.sig
 ```
 
-`createUpdaterArtifacts=true` 时 Tauri 才会生成 `.sig`。安装包约 6 MB，per-user 安装到 `%LOCALAPPDATA%\ApiLite`，不触发 UAC。
+`createUpdaterArtifacts=true` 时 Tauri 才会生成 `.sig`。安装包约 6 MB，per-user 安装（默认目录 `%LOCALAPPDATA%\ApiLite`），不触发 UAC。
 
 ## 3. 生成 feed
 

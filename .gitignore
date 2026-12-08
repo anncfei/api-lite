@@ -17,7 +17,10 @@ Thumbs.db
 
 # e2e test screenshots (generated at runtime); only the README hero image is tracked
 shots/*
-!shots/dev.png
+!shots/ui-final.png
+
+# internal iteration plan (not published)
+docs/roadmap.md
 
 # IDE
 .idea/

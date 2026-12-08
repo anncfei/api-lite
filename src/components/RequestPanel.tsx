@@ -7,6 +7,7 @@ import { KeyValueEditor } from "./KeyValueEditor";
 import { RequestSettingsEditor } from "./RequestSettingsEditor";
 import { ResponsePanel } from "./ResponsePanel";
 import { ScriptsEditor } from "./ScriptsEditor";
+import { Select } from "./Select";
 import { resolvedPreview } from "../lib/request";
 import { collectVariables } from "../lib/request";
 import { methodColor } from "../lib/utils";
@@ -47,13 +48,13 @@ export function RequestPanel() {
           <Send size={22} />
         </div>
         <div>
-          <div className="text-sm font-medium text-[var(--text)]">还没有打开的请求</div>
-          <div className="mt-1 text-[11px] text-[var(--text-faint)]">从左侧选择请求，或新建一个请求开始</div>
+          <div className="text-ui-base font-medium text-[var(--text)]">还没有打开的请求</div>
+          <div className="mt-1 text-ui-sm text-[var(--text-faint)]">从左侧选择请求，或新建一个请求开始</div>
         </div>
         <button className="btn btn-primary" onClick={() => newRequest()}>
           新建请求
         </button>
-        <div className="mt-2 flex gap-3 text-[10px] text-[var(--text-faint)]">
+        <div className="mt-2 flex gap-3 text-ui-xs text-[var(--text-faint)]">
           <span><kbd className="kbd">Ctrl</kbd> <kbd className="kbd">K</kbd> 命令面板</span>
           <span><kbd className="kbd">Ctrl</kbd> <kbd className="kbd">Enter</kbd> 发送</span>
         </div>
@@ -70,32 +71,29 @@ export function RequestPanel() {
       <div className="shrink-0 border-b border-[var(--border)] bg-[var(--panel)] px-3 pt-2.5">
         <div className="mb-2 flex items-center gap-2">
           <input
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] font-semibold text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
+            className="min-w-0 flex-1 bg-transparent text-ui-base font-semibold text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
             value={request.name}
             onChange={(event) => patch({ name: event.target.value })}
             placeholder="未命名请求"
           />
           {collection ? <span className="chip max-w-[170px] truncate">{collection.name}</span> : null}
-          {tab.dirty ? <span className="text-[10px] text-[var(--accent)]">未保存</span> : null}
+          {tab.dirty ? <span className="text-ui-xs text-[var(--accent)]">未保存</span> : null}
           <button className="icon-btn h-7 w-7" onClick={() => saveActive()} title="保存（Ctrl+S）">
             <Save size={13} />
           </button>
         </div>
 
         <div className="flex items-stretch overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel-2)] focus-within:border-[var(--accent)]/70">
-          <select
-            className={`h-10 w-[104px] shrink-0 appearance-none border-r border-[var(--border)] bg-transparent px-2.5 font-mono text-[11px] font-bold outline-none ${methodColor(request.method)}`}
+          <Select
+            className={`select-trigger-method ${methodColor(request.method)}`}
             value={request.method}
-            onChange={(event) => patch({ method: event.target.value })}
-          >
-            {methods.map((method) => (
-              <option key={method} value={method} className="bg-[var(--panel)] text-[var(--text)]">
-                {method}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => patch({ method: value })}
+            options={methods.map((method) => ({ value: method, label: method }))}
+            contentClassName="w-[128px]"
+            ariaLabel="HTTP 方法"
+          />
           <input
-            className="h-10 min-w-0 flex-1 bg-transparent px-3 font-mono text-xs text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
+            className="h-10 min-w-0 flex-1 bg-transparent px-3 font-mono text-ui-sm text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
             value={request.url}
             onChange={(event) => patch({ url: event.target.value })}
             placeholder="https://api.example.com/v1/users 或 {{baseUrl}}/users"
@@ -118,7 +116,7 @@ export function RequestPanel() {
         </div>
 
         {resolvedText ? (
-          <div className="mt-1 truncate px-1 font-mono text-[9.5px] text-[var(--text-faint)]" title={resolvedText}>
+          <div className="mt-1 truncate px-1 font-mono text-ui-xs text-[var(--text-faint)]" title={resolvedText}>
             实际：{resolvedText}
           </div>
         ) : (
@@ -142,8 +140,8 @@ export function RequestPanel() {
               <KeyValueEditor items={request.params} onChange={(params) => patch({ params })} keyPlaceholder="参数" valuePlaceholder="值" />
             </div>
             <div className="shrink-0 border-t border-[var(--border)] bg-[var(--panel-2)]/60 px-3 py-2">
-              <div className="text-[9.5px] text-[var(--text-faint)]">URL 预览</div>
-              <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-soft)]">{preview || "—"}</div>
+              <div className="text-ui-xs text-[var(--text-faint)]">URL 预览</div>
+              <div className="mt-0.5 truncate font-mono text-ui-xs text-[var(--text-soft)]">{preview || "—"}</div>
             </div>
           </div>
         ) : null}
@@ -161,9 +159,9 @@ export function RequestPanel() {
 
 function TabButton({ active, onClick, label, count, dot }: { active: boolean; onClick: () => void; label: string; count?: number; dot?: boolean }) {
   return (
-    <button className={`relative flex h-9 items-center gap-1.5 px-2 text-[10.5px] transition ${active ? "text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={onClick}>
+    <button className={`relative flex h-9 items-center gap-1.5 px-2 text-ui-xs transition ${active ? "text-[var(--text)]" : "text-[var(--text-faint)] hover:text-[var(--text-soft)]"}`} onClick={onClick}>
       {label}
-      {typeof count === "number" && count > 0 ? <span className="rounded bg-[var(--panel-3)] px-1 text-[9px] text-[var(--text-soft)]">{count}</span> : null}
+      {typeof count === "number" && count > 0 ? <span className="rounded bg-[var(--panel-3)] px-1 text-ui-xs text-[var(--text-soft)]">{count}</span> : null}
       {dot ? <span className="h-1 w-1 rounded-full bg-[var(--accent)]" /> : null}
       {active ? <span className="absolute inset-x-1 bottom-0 h-px bg-[var(--accent)]" /> : null}
     </button>

@@ -1,4 +1,4 @@
-# v0.1.1 验证记录
+# v0.1.2 验证记录
 
 日期：2026-12-07
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
@@ -7,11 +7,11 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 安装包 | `release/ApiLite_0.1.1_x64-setup.exe` |
-| 大小 | 6,346,045 bytes（6.05 MiB） |
-| SHA-256 | `3EDE9917926D134965714F85201C8CFA92B4676CA1CA0D45E3F5EBC721AAF0BD` |
-| 签名 | `release/ApiLite_0.1.1_x64-setup.exe.sig`（Tauri minisign） |
-| 安装方式 | NSIS per-user，`%LOCALAPPDATA%\ApiLite`，无 UAC |
+| 安装包 | `release/ApiLite_0.1.2_x64-setup.exe` |
+| 大小 | 6,366,585 bytes（6.07 MiB） |
+| SHA-256 | `2097D7A3A8EA84589EAE1DE34DFB736DF8036F461F46FB1D6B90595B0FD5BA9F` |
+| 签名 | `release/ApiLite_0.1.2_x64-setup.exe.sig`（Tauri minisign） |
+| 安装方式 | NSIS per-user，无 UAC；安装目录默认 `%LOCALAPPDATA%\ApiLite` |
 
 ## 自动化测试
 
@@ -33,12 +33,18 @@
 
 ## 更新验收
 
-1. 安装 0.1.0，启动后提示“发现新版本 v0.1.1”。
-2. 设置 → 更新 → 检查更新 → 下载并安装。
-3. 应用退出、安装器接管、自动重启；`apilite.exe` FileVersion/ProductVersion = 0.1.1。
-4. UI 显示 `v0.1.1`，不再提示更新。
-5. 更新前备份生成：`%APPDATA%\ApiLite\backups\apilite-20261207-081045.db`。
-6. 数据保留：collections=1、requests=1、environments=1、history=1。
+1. 安装 0.1.1，启动后设置 → 更新 → 检查更新，提示“新版本 v0.1.2”。
+2. 点击“下载并安装”，应用退出、安装器接管、自动重启；`apilite.exe` FileVersion/ProductVersion = 0.1.2。
+3. UI 显示 `v0.1.2`，不再提示更新。
+4. 更新前备份生成：`%APPDATA%\ApiLite\backups\apilite-20261207-095121.db`。
+5. 数据保留：collections=1、requests=1、environments=1、history=1。
+
+## UI 0.1.2 验收
+
+- `src` 中 `<select>` 数量为 0；下拉框统一 Radix Select，深/浅主题、键盘导航、勾选正常。
+- 默认 `data-font-size="large"`，body 计算字号 14.7px；设置可切小/标准/大/特大并持久化。
+- 方法选择切 PATCH、环境选择切“无环境”再恢复“示例环境”，控制台无错误。
+- 截图：`shots/installed-012-main.png`、`shots/installed-012-settings.png`、`shots/ui-final.png`。
 
 ## 已知限制
 

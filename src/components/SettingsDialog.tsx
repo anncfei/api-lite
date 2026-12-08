@@ -5,6 +5,7 @@ import { useAppStore } from "../store";
 import { backend, errorMessage } from "../lib/ipc";
 import { formatBytes, formatDateTime } from "../lib/utils";
 import { Modal } from "./Modal";
+import { Select } from "./Select";
 
 type Section = "general" | "network" | "data" | "updates" | "about";
 
@@ -62,7 +63,7 @@ export function SettingsDialog() {
             return (
               <button
                 key={item.value}
-                className={`mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] ${section === item.value ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-soft)] hover:bg-[var(--panel-2)]"}`}
+                className={`mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm ${section === item.value ? "bg-[var(--panel-3)] text-[var(--text)]" : "text-[var(--text-soft)] hover:bg-[var(--panel-2)]"}`}
                 onClick={() => setSection(item.value)}
               >
                 <Icon size={13} /> {item.label}
@@ -76,18 +77,33 @@ export function SettingsDialog() {
             <div className="space-y-4">
               <Group title="外观">
                 <Row label="主题">
-                  <select className="select w-40" value={String(settings.theme ?? "dark")} onChange={(event) => patch("theme", event.target.value)}>
-                    <option value="dark">深色</option>
-                    <option value="light">浅色</option>
-                    <option value="system">跟随系统</option>
-                  </select>
+                  <div className="w-40">
+                    <Select
+                      value={String(settings.theme ?? "dark")}
+                      onChange={(value) => patch("theme", value)}
+                      options={[
+                        { value: "dark", label: "深色" },
+                        { value: "light", label: "浅色" },
+                        { value: "system", label: "跟随系统" },
+                      ]}
+                      ariaLabel="主题"
+                    />
+                  </div>
                 </Row>
-                <Row label="响应区字体大小">
-                  <select className="select w-40" value={String(settings.fontSize ?? "12")} onChange={(event) => patch("fontSize", event.target.value)}>
-                    <option value="11">小</option>
-                    <option value="12">中</option>
-                    <option value="13">大</option>
-                  </select>
+                <Row label="界面字体大小" hint="整体放大界面文字，代码编辑器同步缩放">
+                  <div className="w-40">
+                    <Select
+                      value={String(settings.fontScale ?? "large")}
+                      onChange={(value) => patch("fontScale", value)}
+                      options={[
+                        { value: "small", label: "小" },
+                        { value: "normal", label: "标准" },
+                        { value: "large", label: "大" },
+                        { value: "xlarge", label: "特大" },
+                      ]}
+                      ariaLabel="界面字体大小"
+                    />
+                  </div>
                 </Row>
                 <Row label="紧凑模式">
                   <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.compact)} onChange={(event) => patch("compact", event.target.checked)} />
@@ -117,14 +133,14 @@ export function SettingsDialog() {
                   <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.defaultVerifyTls ?? true)} onChange={(event) => patch("defaultVerifyTls", event.target.checked)} />
                 </Row>
                 <Row label="默认 User-Agent">
-                  <input className="input w-72 font-mono text-[10.5px]" value={String(settings.userAgent ?? "")} onChange={(event) => patch("userAgent", event.target.value)} placeholder="ApiLite/0.1.0" />
+                  <input className="input w-72 font-mono text-ui-xs" value={String(settings.userAgent ?? "")} onChange={(event) => patch("userAgent", event.target.value)} placeholder="ApiLite/0.1.0" />
                 </Row>
               </Group>
               <Group title="代理">
                 <Row label="HTTP / SOCKS5 代理">
-                  <input className="input w-72 font-mono text-[10.5px]" value={String(settings.proxy ?? "")} onChange={(event) => patch("proxy", event.target.value)} placeholder="http://127.0.0.1:7890" />
+                  <input className="input w-72 font-mono text-ui-xs" value={String(settings.proxy ?? "")} onChange={(event) => patch("proxy", event.target.value)} placeholder="http://127.0.0.1:7890" />
                 </Row>
-                <p className="px-1 text-[10px] leading-relaxed text-[var(--text-faint)]">代理用于所有未单独覆盖的 HTTP 请求。WebSocket 代理计划在后续版本支持。</p>
+                <p className="px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">代理用于所有未单独覆盖的 HTTP 请求。WebSocket 代理计划在后续版本支持。</p>
               </Group>
             </div>
           ) : null}
@@ -132,7 +148,7 @@ export function SettingsDialog() {
           {section === "data" ? (
             <div className="space-y-4">
               <Group title="数据位置">
-                <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--panel-2)] px-3 py-2 font-mono text-[10px] text-[var(--text-soft)]">
+                <div className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--panel-2)] px-3 py-2 font-mono text-ui-xs text-[var(--text-soft)]">
                   <div>数据目录：{info?.dataDir ?? "—"}</div>
                   <div>数据库：{info?.dbPath ?? "—"}</div>
                   <div>备份目录：{info?.backupsDir ?? "—"}</div>
@@ -160,11 +176,11 @@ export function SettingsDialog() {
                   {backups.map((backup) => (
                     <div key={backup.path} className="flex items-center gap-2 border-b border-[var(--border)]/60 px-2.5 py-1.5 last:border-0">
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-[10px] text-[var(--text-soft)]">{backup.name}</div>
-                        <div className="text-[9px] text-[var(--text-faint)]">{formatBytes(backup.size)} · {formatDateTime(backup.modified ?? "")}</div>
+                        <div className="truncate font-mono text-ui-xs text-[var(--text-soft)]">{backup.name}</div>
+                        <div className="text-ui-xs text-[var(--text-faint)]">{formatBytes(backup.size)} · {formatDateTime(backup.modified ?? "")}</div>
                       </div>
                       <button
-                        className="btn h-6 px-2 text-[9.5px]"
+                        className="btn h-6 px-2 text-ui-xs"
                         onClick={() => {
                           if (window.confirm("恢复此备份？当前数据库会自动备份，然后应用重启。")) void restoreBackup(backup.name);
                         }}
@@ -173,15 +189,15 @@ export function SettingsDialog() {
                       </button>
                     </div>
                   ))}
-                  {!backups.length ? <div className="px-3 py-3 text-[10px] text-[var(--text-faint)]">暂无备份</div> : null}
+                  {!backups.length ? <div className="px-3 py-3 text-ui-xs text-[var(--text-faint)]">暂无备份</div> : null}
                 </div>
               </Group>
 
               <Group title="危险操作">
                 <div className="flex items-start justify-between gap-4 rounded-md border border-[var(--danger)]/25 bg-[var(--danger)]/5 px-3 py-2">
                   <div>
-                    <div className="text-[11px] text-[var(--text)]">清空本地数据</div>
-                    <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--text-faint)]">删除数据库、备份与临时响应文件。应用会重启并恢复示例数据。</div>
+                    <div className="text-ui-sm text-[var(--text)]">清空本地数据</div>
+                    <div className="mt-0.5 text-ui-xs leading-relaxed text-[var(--text-faint)]">删除数据库、备份与临时响应文件。应用会重启并恢复示例数据。</div>
                   </div>
                   <button
                     className="btn h-7 shrink-0 border border-[var(--danger)]/30 text-[var(--danger)]"
@@ -200,7 +216,7 @@ export function SettingsDialog() {
             <div className="space-y-4">
               <Group title="版本">
                 <Row label="当前版本">
-                  <span className="font-mono text-[11px] text-[var(--text-soft)]">v{info?.version ?? "0.1.0"}</span>
+                  <span className="font-mono text-ui-sm text-[var(--text-soft)]">v{info?.version ?? "0.1.0"}</span>
                 </Row>
                 <Row label="自动检查">
                   <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={Boolean(settings.autoCheckUpdates ?? true)} onChange={(event) => patch("autoCheckUpdates", event.target.checked)} />
@@ -233,16 +249,16 @@ export function SettingsDialog() {
                     <RefreshCw size={12} className={checking ? "animate-spin" : ""} />
                     {checking ? "检查中…" : "检查更新"}
                   </button>
-                  <span className="text-[10px] text-[var(--text-faint)]">更新源在构建时配置，使用签名校验。</span>
+                  <span className="text-ui-xs text-[var(--text-faint)]">更新源在构建时配置，使用签名校验。</span>
                 </div>
                 {available ? (
                   <div className="mt-3 rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/5 px-3 py-3">
                     <div className="flex items-center justify-between gap-3">
                       <div>
-                        <div className="text-[11.5px] font-semibold text-[var(--text)]">
+                        <div className="text-ui-sm font-semibold text-[var(--text)]">
                           新版本 v{available.version}
                         </div>
-                        <div className="mt-0.5 text-[10px] text-[var(--text-faint)]">
+                        <div className="mt-0.5 text-ui-xs text-[var(--text-faint)]">
                           {available.date ? `发布于 ${formatDateTime(available.date)}` : "已通过签名校验的更新包"}
                         </div>
                       </div>
@@ -288,24 +304,24 @@ export function SettingsDialog() {
                       </button>
                     </div>
                     {available.body ? (
-                      <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-words text-[10px] leading-relaxed text-[var(--text-soft)]">
+                      <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-words text-ui-xs leading-relaxed text-[var(--text-soft)]">
                         {available.body}
                       </pre>
                     ) : null}
                     {installing && progress ? (
-                      <div className="mt-2 text-[10px] text-[var(--accent)]">{progress}</div>
+                      <div className="mt-2 text-ui-xs text-[var(--accent)]">{progress}</div>
                     ) : null}
                   </div>
                 ) : null}
               </Group>
               <Group title="安装方式">
-                <div className="flex items-start gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[10.5px] leading-relaxed text-[var(--text-soft)]">
+                <div className="flex items-start gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-ui-xs leading-relaxed text-[var(--text-soft)]">
                   <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-400" />
                   使用 NSIS 用户级安装，无需管理员权限。升级会保留集合、环境、历史与设置；升级前自动备份数据库。
                 </div>
               </Group>
               <Group title="更新密钥">
-                <p className="px-1 text-[10px] leading-relaxed text-[var(--text-faint)]">
+                <p className="px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
                   Tauri 要求更新包使用 minisign 签名。发布时由私钥签名，应用用内置公钥校验。私钥仅保存在发布机器。
                 </p>
               </Group>
@@ -315,14 +331,14 @@ export function SettingsDialog() {
           {section === "about" ? (
             <div className="space-y-4">
               <div className="flex items-start gap-3 rounded-lg border border-[var(--border)] bg-[var(--panel-2)] px-4 py-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent)]/15 font-mono text-lg font-bold text-[var(--accent)]">A</div>
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent)]/15 font-mono text-ui-lg font-bold text-[var(--accent)]">A</div>
                 <div>
-                  <div className="text-[13px] font-semibold text-[var(--text)]">ApiLite</div>
-                  <div className="text-[10.5px] text-[var(--text-faint)]">本地优先的 API 调用工具 · v{info?.version ?? "0.1.0"}</div>
-                  <div className="mt-1 font-mono text-[9.5px] text-[var(--text-faint)]">{info?.platform} {info?.arch} · Rust + Tauri + React</div>
+                  <div className="text-ui-md font-semibold text-[var(--text)]">ApiLite</div>
+                  <div className="text-ui-xs text-[var(--text-faint)]">本地优先的 API 调用工具 · v{info?.version ?? "0.1.0"}</div>
+                  <div className="mt-1 font-mono text-ui-xs text-[var(--text-faint)]">{info?.platform} {info?.arch} · Rust + Tauri + React</div>
                 </div>
               </div>
-              <div className="rounded-md border border-[var(--border)] px-3 py-2 text-[10.5px] leading-relaxed text-[var(--text-faint)]">
+              <div className="rounded-md border border-[var(--border)] px-3 py-2 text-ui-xs leading-relaxed text-[var(--text-faint)]">
                 <p>HTTP 引擎：reqwest · 脚本：QuickJS · 存储：SQLite · 更新：Tauri Updater + minisign。</p>
                 <p className="mt-1">所有请求从本机直接发出；不经过任何中转服务器。敏感环境变量使用 Windows DPAPI 加密。</p>
               </div>
@@ -337,16 +353,19 @@ export function SettingsDialog() {
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section>
-      <h3 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)]">{title}</h3>
+      <h3 className="mb-2 text-ui-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)]">{title}</h3>
       <div className="space-y-2">{children}</div>
     </section>
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 rounded-md px-1 py-1">
-      <span className="text-[11px] text-[var(--text-soft)]">{label}</span>
+      <div className="w-[188px] shrink-0">
+        <span className="block whitespace-nowrap text-ui-sm text-[var(--text-soft)]">{label}</span>
+        {hint ? <span className="mt-0.5 block text-ui-2xs leading-relaxed text-[var(--text-faint)]">{hint}</span> : null}
+      </div>
       {children}
     </div>
   );
