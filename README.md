@@ -82,24 +82,24 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.2.0](https://github.com/anncfei/api-lite/releases/tag/v0.2.0)（`ApiLite_0.2.0_x64-setup.exe`，6.11 MiB）
+- 安装包：[GitHub Releases · v0.2.1](https://github.com/anncfei/api-lite/releases/tag/v0.2.1)（`ApiLite_0.2.1_x64-setup.exe`，6.11 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`B50F1947D30F08E54EB659AB7BCCF8D20D8BCEC27E2BCEE181E11845B0F79D3C`
+- SHA-256：`992A10AD2EE0D651E8466D67F286738A202B545A2E62AA95ABF46BDEB0B28575`
 - 已验证：0.1.2 → 0.2.0 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.2.0。
+- 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.1.2 重点：全部下拉框替换为统一 Radix Select；界面字体整体放大并支持四档缩放。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 
 ## 更新发布
 
 ```powershell
-# 1. 修改 package.json / src-tauri/tauri.conf.json 版本号与 CHANGELOG.md
-# 2. 构建并生成本地 feed
+# 1. 修改 package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json 版本号与 CHANGELOG.md
+# 2. 构建并生成 GitHub Release 版 feed
 npm run release
-# 3. 启动本地更新服务（默认 127.0.0.1:5900）
-npm run update:server
+# 3. 创建 tag 与 Release，上传安装包、.sig、latest.json、SHA256SUMS
 ```
 
-`npm run release -SkipBuild` 可只把已有安装包写入 `release/feed`。发布构建前必须设置 `APILITE_UPDATE_ENDPOINT` 为 `latest.json` 的完整 HTTPS URL，且与 `tauri.conf.json` 的 `plugins.updater.endpoints` 完全一致；`APILITE_UPDATE_BASE_URL` 只用于本地 feed 中安装包的 URL 前缀（默认 `http://127.0.0.1:5900`）。
+`npm run release -SkipBuild` 可只处理已有安装包。`latest.json` 默认使用 `https://github.com/anncfei/api-lite/releases/download/v<version>/` 作为安装包 URL；`APILITE_REPO` 可覆盖仓库名。本地更新测试设置 `APILITE_UPDATE_BASE_URL=http://127.0.0.1:5900`，并配合 `tauri.test.conf.json` 使用。生产构建要求 `tauri.conf.json` 的 endpoint 与固定 GitHub 地址一致。
 
 详细说明见 [docs/updates.md](docs/updates.md)。
 
