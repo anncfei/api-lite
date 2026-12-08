@@ -4,28 +4,49 @@ use crate::models::*;
 use crate::paths::DataPaths;
 use crate::scripts;
 use base64::Engine;
+use bytes::Bytes;
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Proxy};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
 const DISPLAY_LIMIT: usize = 10 * 1024 * 1024;
 const HARD_LIMIT: u64 = 300 * 1024 * 1024;
+const CLIENT_CACHE_SIZE: usize = 8;
 
+struct ClientCache {
+    clients: HashMap<String, Client>,
+    order: VecDeque<String>,
+}
+
+#[derive(Clone)]
 pub struct HttpManager {
-    tokens: std::sync::Mutex<HashMap<String, CancellationToken>>,
+    tokens: Arc<std::sync::Mutex<HashMap<String, CancellationToken>>>,
+    cookie_provider: Arc<reqwest_cookie_store::CookieStoreMutex>,
+    cookie_path: Arc<PathBuf>,
+    clients: Arc<std::sync::Mutex<ClientCache>>,
 }
 
 impl HttpManager {
-    pub fn new() -> Self {
+    pub fn new(cookie_path: impl Into<PathBuf>) -> Self {
+        let cookie_path = cookie_path.into();
+        let store = load_cookies(&cookie_path);
         Self {
-            tokens: std::sync::Mutex::new(HashMap::new()),
+            tokens: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            cookie_provider: Arc::new(reqwest_cookie_store::CookieStoreMutex::new(store)),
+            cookie_path: Arc::new(cookie_path),
+            clients: Arc::new(std::sync::Mutex::new(ClientCache {
+                clients: HashMap::new(),
+                order: VecDeque::new(),
+            })),
         }
     }
 
@@ -56,11 +77,77 @@ impl HttpManager {
             }
         }
     }
-}
 
-impl Default for HttpManager {
-    fn default() -> Self {
-        Self::new()
+    fn client_for(&self, options: &HttpOptions) -> AppResult<Client> {
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            options.follow_redirects,
+            options.max_redirects,
+            options.verify_tls,
+            options.http2,
+            options.connect_timeout_ms,
+            options.proxy.as_deref().unwrap_or(""),
+            options.proxy_username.as_deref().unwrap_or(""),
+            options.proxy_password.as_deref().unwrap_or(""),
+            options.user_agent.as_deref().unwrap_or(""),
+            "v2",
+        );
+        if let Ok(cache) = self.clients.lock() {
+            if let Some(client) = cache.clients.get(&key) {
+                return Ok(client.clone());
+            }
+        }
+
+        let mut builder = Client::builder()
+            .connect_timeout(Duration::from_millis(options.connect_timeout_ms.max(500)))
+            .danger_accept_invalid_certs(!options.verify_tls)
+            .redirect(if options.follow_redirects {
+                Policy::limited(options.max_redirects.max(1))
+            } else {
+                Policy::none()
+            })
+            .cookie_provider(self.cookie_provider.clone());
+        if !options.http2 {
+            builder = builder.http1_only();
+        }
+        if let Some(ua) = options
+            .user_agent
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+        {
+            builder = builder.user_agent(ua);
+        } else {
+            builder = builder.user_agent("ApiLite/0.2 (+https://github.com/anncfei/api-lite)");
+        }
+        if let Some(proxy_url) = options
+            .proxy
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let mut proxy = Proxy::all(proxy_url)?;
+            if let (Some(user), Some(pass)) = (
+                options.proxy_username.clone(),
+                options.proxy_password.clone(),
+            ) {
+                proxy = proxy.basic_auth(&user, &pass);
+            }
+            builder = builder.proxy(proxy);
+        }
+        let client = builder.build()?;
+        if let Ok(mut cache) = self.clients.lock() {
+            if cache.clients.len() >= CLIENT_CACHE_SIZE {
+                if let Some(oldest) = cache.order.pop_front() {
+                    cache.clients.remove(&oldest);
+                }
+            }
+            cache.clients.insert(key.clone(), client.clone());
+            cache.order.push_back(key);
+        }
+        Ok(client)
+    }
+
+    fn save_cookies(&self) {
+        save_cookies(&self.cookie_provider, &self.cookie_path);
     }
 }
 
@@ -106,18 +193,130 @@ fn content_type_for(body: &BodySpec) -> String {
     }
 }
 
+fn ensure_content_type(headers: &mut HeaderMap, value: &str) -> AppResult<()> {
+    if headers.contains_key(reqwest::header::CONTENT_TYPE) {
+        return Ok(());
+    }
+    let parsed = HeaderValue::from_str(value)
+        .map_err(|_| AppError::msg(format!("无效的 Content-Type: {value}")))?;
+    headers.insert(reqwest::header::CONTENT_TYPE, parsed);
+    Ok(())
+}
+
+fn quote_multipart(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
+}
+
+fn multipart_boundary(content_type: &str) -> Option<String> {
+    content_type.split(';').find_map(|part| {
+        let part = part.trim();
+        let value = part.strip_prefix("boundary=")?;
+        Some(value.trim_matches('"').to_string())
+    })
+}
+
+struct MultipartState {
+    fields: Vec<FormField>,
+    boundary: String,
+    index: usize,
+    pending: VecDeque<Bytes>,
+    file: Option<tokio::fs::File>,
+    finished: bool,
+}
+
+fn multipart_stream(
+    fields: Vec<FormField>,
+    boundary: String,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
+    let state = MultipartState {
+        fields,
+        boundary,
+        index: 0,
+        pending: VecDeque::new(),
+        file: None,
+        finished: false,
+    };
+    futures_util::stream::try_unfold(state, |mut state| async move {
+        loop {
+            if let Some(chunk) = state.pending.pop_front() {
+                return Ok(Some((chunk, state)));
+            }
+            if let Some(mut file) = state.file.take() {
+                let mut buffer = vec![0u8; 64 * 1024];
+                match file.read(&mut buffer).await {
+                    Ok(0) => {
+                        state.pending.push_back(Bytes::from_static(b"\r\n"));
+                        continue;
+                    }
+                    Ok(n) => {
+                        buffer.truncate(n);
+                        state.file = Some(file);
+                        return Ok(Some((Bytes::from(buffer), state)));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            if state.index >= state.fields.len() {
+                if !state.finished {
+                    state.finished = true;
+                    return Ok(Some((
+                        Bytes::from(format!("--{}--\r\n", state.boundary)),
+                        state,
+                    )));
+                }
+                return Ok(None);
+            }
+            let field = state.fields[state.index].clone();
+            state.index += 1;
+            let name = quote_multipart(&field.key);
+            if field.kind == "file" {
+                let path = field.value.trim();
+                if path.is_empty() {
+                    continue;
+                }
+                let file_name = quote_multipart(
+                    field
+                        .file_name
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| {
+                            std::path::Path::new(path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("file")
+                        }),
+                );
+                let header = format!(
+                    "--{}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+                    state.boundary, name, file_name
+                );
+                state.pending.push_back(Bytes::from(header));
+                state.file = Some(tokio::fs::File::open(path).await?);
+            } else {
+                let header = format!(
+                    "--{}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n",
+                    state.boundary, name
+                );
+                state.pending.push_back(Bytes::from(header));
+                state.pending.push_back(Bytes::from(field.value));
+                state.pending.push_back(Bytes::from_static(b"\r\n"));
+            }
+        }
+    })
+}
+
 async fn build_body(body: &BodySpec, headers: &mut HeaderMap) -> AppResult<Option<reqwest::Body>> {
     let mode = body.mode.as_str();
     match mode {
         "" | "none" => Ok(None),
         "raw" => {
-            if !headers.contains_key(reqwest::header::CONTENT_TYPE) {
-                let ct = content_type_for(body);
-                let value = HeaderValue::from_str(&ct)
-                    .map_err(|_| AppError::msg(format!("无效的 Content-Type: {ct}")))?;
-                headers.insert(reqwest::header::CONTENT_TYPE, value);
-            }
-            Ok(Some(reqwest::Body::from(body.content.clone().unwrap_or_default())))
+            ensure_content_type(headers, &content_type_for(body))?;
+            Ok(Some(reqwest::Body::from(
+                body.content.clone().unwrap_or_default(),
+            )))
         }
         "json" | "xml" | "html" => {
             let ct = match mode {
@@ -125,10 +324,10 @@ async fn build_body(body: &BodySpec, headers: &mut HeaderMap) -> AppResult<Optio
                 "xml" => "application/xml",
                 _ => "text/html",
             };
-            if !headers.contains_key(reqwest::header::CONTENT_TYPE) {
-                headers.insert(reqwest::header::CONTENT_TYPE, HeaderValue::from_static(ct));
-            }
-            Ok(Some(reqwest::Body::from(body.content.clone().unwrap_or_default())))
+            ensure_content_type(headers, ct)?;
+            Ok(Some(reqwest::Body::from(
+                body.content.clone().unwrap_or_default(),
+            )))
         }
         "urlencoded" => {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
@@ -136,13 +335,32 @@ async fn build_body(body: &BodySpec, headers: &mut HeaderMap) -> AppResult<Optio
                 ser.append_pair(&field.key, &field.value);
             }
             let encoded = ser.finish();
-            headers.insert(
-                reqwest::header::CONTENT_TYPE,
-                HeaderValue::from_static("application/x-www-form-urlencoded"),
-            );
+            ensure_content_type(headers, "application/x-www-form-urlencoded")?;
             Ok(Some(reqwest::Body::from(encoded)))
         }
         "formdata" => {
+            let explicit = headers
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            if let Some(content_type) = explicit.as_deref() {
+                if content_type
+                    .to_ascii_lowercase()
+                    .starts_with("multipart/form-data")
+                {
+                    if let Some(boundary) = multipart_boundary(content_type) {
+                        let fields: Vec<FormField> = body
+                            .form
+                            .iter()
+                            .filter(|field| field.enabled)
+                            .cloned()
+                            .collect();
+                        return Ok(Some(reqwest::Body::wrap_stream(multipart_stream(
+                            fields, boundary,
+                        ))));
+                    }
+                }
+            }
             let mut form = reqwest::multipart::Form::new();
             for field in body.form.iter().filter(|f| f.enabled) {
                 if field.kind == "file" {
@@ -171,41 +389,51 @@ async fn build_body(body: &BodySpec, headers: &mut HeaderMap) -> AppResult<Optio
                 }
             }
             let boundary = form.boundary().to_string();
-            headers.insert(
-                reqwest::header::CONTENT_TYPE,
-                HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))
-                    .map_err(|_| AppError::msg("无效的 multipart boundary"))?,
-            );
+            let generated = format!("multipart/form-data; boundary={boundary}");
+            match explicit.as_deref() {
+                Some(content_type)
+                    if content_type
+                        .to_ascii_lowercase()
+                        .starts_with("multipart/form-data") =>
+                {
+                    headers.insert(
+                        reqwest::header::CONTENT_TYPE,
+                        HeaderValue::from_str(&generated)
+                            .map_err(|_| AppError::msg("无效的 multipart Content-Type"))?,
+                    );
+                }
+                _ => ensure_content_type(headers, &generated)?,
+            }
             Ok(Some(reqwest::Body::wrap_stream(form.into_stream())))
         }
         "binary" => {
-            if !headers.contains_key(reqwest::header::CONTENT_TYPE) {
-                headers.insert(
-                    reqwest::header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/octet-stream"),
-                );
-            }
+            ensure_content_type(headers, "application/octet-stream")?;
             let path = body.path.clone().unwrap_or_default();
             let file = tokio::fs::File::open(&path).await?;
             let stream = tokio_util::io::ReaderStream::new(file);
             Ok(Some(reqwest::Body::wrap_stream(stream)))
         }
         "graphql" => {
-            let variables = body
-                .variables
-                .as_deref()
-                .filter(|v| !v.trim().is_empty())
-                .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
-                .unwrap_or_else(|| serde_json::json!({}));
-            let payload = serde_json::json!({
-                "query": body.query.clone().unwrap_or_default(),
-                "variables": variables,
-            });
-            headers.insert(
-                reqwest::header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            Ok(Some(reqwest::Body::from(payload.to_string())))
+            let payload = if let Some(content) =
+                body.content.as_deref().filter(|v| !v.trim().is_empty())
+            {
+                content.to_string()
+            } else {
+                let variables = match body.variables.as_deref().map(str::trim) {
+                    Some(raw) if !raw.is_empty() => serde_json::from_str::<serde_json::Value>(raw)
+                        .map_err(|err| {
+                            AppError::msg(format!("GraphQL Variables 不是有效 JSON: {err}"))
+                        })?,
+                    _ => serde_json::json!({}),
+                };
+                serde_json::json!({
+                    "query": body.query.clone().unwrap_or_default(),
+                    "variables": variables,
+                })
+                .to_string()
+            };
+            ensure_content_type(headers, "application/json")?;
+            Ok(Some(reqwest::Body::from(payload)))
         }
         _ => Ok(None),
     }
@@ -239,8 +467,13 @@ pub async fn execute(
     paths: DataPaths,
     token: CancellationToken,
     db: Db,
+    manager: &HttpManager,
 ) -> AppResult<()> {
     let started = Instant::now();
+    let temp_path = paths.temp_path(&args.id);
+    if tokio::fs::metadata(&temp_path).await.is_ok() {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+    }
 
     if let Some(scripts) = args.scripts.clone() {
         if scripts.enabled && !scripts.pre_request.trim().is_empty() {
@@ -280,7 +513,11 @@ pub async fn execute(
                         }
                         Some(HeaderPair {
                             key: key.to_string(),
-                            value: h.get("value").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            value: h
+                                .get("value")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
                         })
                     })
                     .collect();
@@ -300,46 +537,12 @@ pub async fn execute(
     }
 
     let mut headers = parse_headers(&args.headers)?;
-    let cookie_store = load_cookies(&paths.cookies_path);
-    let cookie_provider = Arc::new(reqwest_cookie_store::CookieStoreMutex::new(cookie_store));
-
-    let mut builder = Client::builder()
-        .timeout(Duration::from_millis(args.options.timeout_ms.max(1000)))
-        .connect_timeout(Duration::from_millis(args.options.connect_timeout_ms.max(500)))
-        .danger_accept_invalid_certs(!args.options.verify_tls)
-        .redirect(if args.options.follow_redirects {
-            Policy::limited(args.options.max_redirects.max(1))
-        } else {
-            Policy::none()
-        })
-        .cookie_provider(cookie_provider.clone());
-    if !args.options.http2 {
-        builder = builder.http1_only();
-    }
-    if let Some(ua) = args
-        .options
-        .user_agent
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-    {
-        builder = builder.user_agent(ua);
-    } else {
-        builder = builder.user_agent("ApiLite/0.1 (+https://github.com/apilite)");
-    }
-    if let Some(proxy_url) = args.options.proxy.clone().filter(|value| !value.trim().is_empty()) {
-        let mut proxy = Proxy::all(proxy_url)?;
-        if let (Some(user), Some(pass)) = (
-            args.options.proxy_username.clone(),
-            args.options.proxy_password.clone(),
-        ) {
-            proxy = proxy.basic_auth(&user, &pass);
-        }
-        builder = builder.proxy(proxy);
-    }
-    let client = builder.build()?;
-
     let body = build_body(&args.body, &mut headers).await?;
-    let mut request = client.request(method.clone(), url.clone()).headers(headers);
+    let client = manager.client_for(&args.options)?;
+    let mut request = client
+        .request(method.clone(), url.clone())
+        .timeout(Duration::from_millis(args.options.timeout_ms.max(1000)))
+        .headers(headers);
     if let Some(body) = body {
         request = request.body(body);
     }
@@ -380,7 +583,6 @@ pub async fn execute(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let temp_path = paths.temp_dir.join(format!("response-{}.bin", args.id));
     let mut file = tokio::fs::File::create(&temp_path).await?;
     let mut stream = response.bytes_stream();
     let mut total: u64 = 0;
@@ -388,6 +590,7 @@ pub async fn execute(
     let mut truncated = false;
     let mut preview = Vec::new();
     let mut cancelled = false;
+    let mut stream_error: Option<String> = None;
 
     loop {
         tokio::select! {
@@ -400,10 +603,7 @@ pub async fn execute(
                     Some(Ok(bytes)) => {
                         total += bytes.len() as u64;
                         if total > HARD_LIMIT {
-                            let _ = channel.send(HttpEvent::Error {
-                                message: "响应体超过 300MB，已中止".to_string(),
-                                cancelled: false,
-                            });
+                            stream_error = Some("响应体超过 300MB，已中止".to_string());
                             break;
                         }
                         use tokio::io::AsyncWriteExt;
@@ -429,10 +629,7 @@ pub async fn execute(
                         }
                     }
                     Some(Err(err)) => {
-                        let _ = channel.send(HttpEvent::Error {
-                            message: format!("读取响应失败: {err}"),
-                            cancelled: token.is_cancelled(),
-                        });
+                        stream_error = Some(format!("读取响应失败: {err}"));
                         break;
                     }
                     None => break,
@@ -445,9 +642,19 @@ pub async fn execute(
     let _ = file.flush().await;
     drop(file);
 
+    if let Some(message) = stream_error {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        manager.save_cookies();
+        let _ = channel.send(HttpEvent::Error {
+            message,
+            cancelled: false,
+        });
+        return Ok(());
+    }
+
     if cancelled {
         let _ = tokio::fs::remove_file(&temp_path).await;
-        save_cookies(&cookie_provider, &paths.cookies_path);
+        manager.save_cookies();
         let _ = channel.send(HttpEvent::Error {
             message: "请求已取消".to_string(),
             cancelled: true,
@@ -457,6 +664,11 @@ pub async fn execute(
 
     if total > HARD_LIMIT {
         let _ = tokio::fs::remove_file(&temp_path).await;
+        manager.save_cookies();
+        let _ = channel.send(HttpEvent::Error {
+            message: "响应超过 300MB 上限，已停止下载".to_string(),
+            cancelled: false,
+        });
         return Ok(());
     }
 
@@ -464,7 +676,8 @@ pub async fn execute(
     if let Some(scripts) = args.scripts.clone() {
         if scripts.enabled && !scripts.tests.trim().is_empty() {
             let text = decode_preview(&preview, &content_type);
-            let json_body = serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::Value::Null);
+            let json_body =
+                serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::Value::Null);
             let response_ctx = serde_json::json!({
                 "code": status.as_u16(),
                 "status": status_text.clone(),
@@ -499,7 +712,7 @@ pub async fn execute(
         }
     }
 
-    save_cookies(&cookie_provider, &paths.cookies_path);
+    manager.save_cookies();
 
     let history_id = if args.save_history {
         let preview_text = decode_preview(&preview, &content_type);
@@ -524,11 +737,19 @@ pub async fn execute(
         None
     };
 
+    let keep_temp = total > DISPLAY_LIMIT as u64 || !is_text_content(&content_type, &preview);
+    let done_temp_path = if keep_temp {
+        Some(temp_path.to_string_lossy().to_string())
+    } else {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        None
+    };
+
     let _ = channel.send(HttpEvent::Done {
         duration_ms: started.elapsed().as_millis() as u64,
         size: total,
         truncated,
-        temp_path: Some(temp_path.to_string_lossy().to_string()),
+        temp_path: done_temp_path,
         history_id,
         tests,
         variables: args.variables,
@@ -539,7 +760,33 @@ pub async fn execute(
     Ok(())
 }
 
+fn is_text_content(content_type: &str, preview: &[u8]) -> bool {
+    let content_type = content_type.to_ascii_lowercase();
+    if content_type.is_empty() {
+        return std::str::from_utf8(preview).is_ok();
+    }
+    content_type.starts_with("text/")
+        || content_type.contains("json")
+        || content_type.contains("xml")
+        || content_type.contains("javascript")
+        || content_type.contains("x-www-form-urlencoded")
+        || content_type.contains("graphql")
+        || content_type.contains("yaml")
+        || content_type.contains("csv")
+}
+
 fn decode_preview(bytes: &[u8], content_type: &str) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (text, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        return text.into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (text, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        return text.into_owned();
+    }
     let charset = content_type
         .split(';')
         .find_map(|part| part.trim().strip_prefix("charset="))
@@ -549,6 +796,13 @@ fn decode_preview(bytes: &[u8], content_type: &str) -> String {
             let (text, _, _) = encoding.decode(bytes);
             return text.into_owned();
         }
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let (text, _, had_errors) = encoding_rs::GB18030.decode(bytes);
+    if !had_errors {
+        return text.into_owned();
     }
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -562,10 +816,7 @@ fn load_cookies(path: &std::path::Path) -> cookie_store::CookieStore {
     cookie_store::CookieStore::default()
 }
 
-fn save_cookies(
-    provider: &Arc<reqwest_cookie_store::CookieStoreMutex>,
-    path: &std::path::Path,
-) {
+fn save_cookies(provider: &Arc<reqwest_cookie_store::CookieStoreMutex>, path: &std::path::Path) {
     if let Ok(store) = provider.lock() {
         if let Ok(mut file) = std::fs::File::create(path) {
             let _ = cookie_store::serde::json::save(&store, &mut file);
@@ -580,8 +831,14 @@ mod tests {
     #[tokio::test]
     async fn parses_headers_and_rejects_host() {
         let headers = parse_headers(&[
-            HeaderPair { key: "Host".into(), value: "evil".into() },
-            HeaderPair { key: "X-Test".into(), value: "ok".into() },
+            HeaderPair {
+                key: "Host".into(),
+                value: "evil".into(),
+            },
+            HeaderPair {
+                key: "X-Test".into(),
+                value: "ok".into(),
+            },
         ])
         .unwrap();
         assert!(headers.get("host").is_none());
@@ -591,5 +848,59 @@ mod tests {
     #[test]
     fn decodes_utf8_preview() {
         assert_eq!(decode_preview("你好".as_bytes(), "text/plain"), "你好");
+    }
+
+    #[test]
+    fn decodes_gb18030_and_bom() {
+        let gbk = encoding_rs::GB18030.encode("中文测试").0;
+        assert_eq!(decode_preview(&gbk, "text/plain"), "中文测试");
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice("你好".as_bytes());
+        assert_eq!(decode_preview(&bom, "application/octet-stream"), "你好");
+    }
+
+    #[test]
+    fn keeps_explicit_content_type() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/vnd.custom+json"),
+        );
+        ensure_content_type(&mut headers, "application/json").unwrap();
+        assert_eq!(
+            headers.get(reqwest::header::CONTENT_TYPE).unwrap(),
+            "application/vnd.custom+json"
+        );
+    }
+
+    #[test]
+    fn classifies_text_and_binary() {
+        assert!(is_text_content("application/json; charset=utf-8", b"{}"));
+        assert!(is_text_content("", b"hello"));
+        assert!(!is_text_content("image/png", b"\x89PNG"));
+        assert!(!is_text_content("", b"\xff\xfe\x00"));
+    }
+
+    #[test]
+    fn adds_default_content_type_only_when_missing() {
+        let mut headers = HeaderMap::new();
+        ensure_content_type(&mut headers, "application/json").unwrap();
+        assert_eq!(
+            headers.get(reqwest::header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+    }
+
+    #[test]
+    fn extracts_multipart_boundary() {
+        assert_eq!(
+            multipart_boundary("multipart/form-data; boundary=abc123").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            multipart_boundary("multipart/form-data; boundary=\"quoted\"").as_deref(),
+            Some("quoted")
+        );
+        assert!(multipart_boundary("multipart/form-data").is_none());
     }
 }

@@ -10,6 +10,7 @@ mod state;
 mod ws;
 
 use state::AppState;
+use std::time::Duration;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -30,7 +31,7 @@ pub fn run() {
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
                 .max_file_size(5 * 1024 * 1024)
-                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepAll)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
@@ -41,6 +42,10 @@ pub fn run() {
         ))
         .setup(|app| {
             let paths = paths::DataPaths::new()?;
+            let removed = paths.cleanup_temp(Duration::from_secs(24 * 3600));
+            if removed > 0 {
+                log::info!("已清理 {removed} 个过期临时响应文件");
+            }
             let db = db::Db::open(&paths.db_path, &paths)?;
             app.manage(AppState::new(
                 paths,
@@ -88,6 +93,8 @@ pub fn run() {
             commands::data_reset,
             commands::open_folder,
             commands::reveal_file,
+            commands::temp_delete,
+            commands::temp_clear,
             commands::app_restart,
             commands::app_quit,
             commands::window_focus,

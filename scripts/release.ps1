@@ -1,4 +1,4 @@
-param(
+﻿param(
   [switch]$SkipBuild
 )
 
@@ -11,6 +11,17 @@ $ConfPath = Join-Path $Root "src-tauri\tauri.conf.json"
 $Conf = [IO.File]::ReadAllText($ConfPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
 $Version = [string]$Conf.version
 if (-not $Version) { throw "tauri.conf.json is missing version" }
+
+if (-not $SkipBuild) {
+  $Endpoint = $env:APILITE_UPDATE_ENDPOINT
+  if (-not $Endpoint -or $Endpoint -notmatch '^https://') {
+    throw "发布构建必须设置 APILITE_UPDATE_ENDPOINT 为 HTTPS 更新地址"
+  }
+  $Configured = @($Conf.plugins.updater.endpoints)[0]
+  if ($Configured -ne $Endpoint) {
+    throw "tauri.conf.json 的 updater.endpoints 必须与 APILITE_UPDATE_ENDPOINT 一致（当前：$Configured）"
+  }
+}
 
 if (-not $SkipBuild) {
   Write-Host "==> Building ApiLite $Version" -ForegroundColor Cyan

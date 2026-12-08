@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import { buildSendArgs, defaultRequest, DEFAULT_REQUEST_SETTINGS, emptyBody } from "../request";
+import type { Environment, RequestDoc } from "../../types";
+
+function makeRequest(overrides: Partial<RequestDoc> = {}): RequestDoc {
+  const base = defaultRequest("c1");
+  return {
+    ...base,
+    url: "https://example.com/api",
+    ...overrides,
+  };
+}
+
+const environment: Environment = {
+  id: "e1",
+  name: "测试",
+  variables: [
+    { id: "v1", key: "base", value: "https://api.test", enabled: true, secret: false },
+    { id: "v2", key: "off", value: "disabled", enabled: false, secret: false },
+  ],
+  createdAt: "",
+  updatedAt: "",
+};
+
+describe("buildSendArgs", () => {
+  it("builds one GraphQL payload and clears legacy fields", () => {
+    const request = makeRequest({
+      method: "POST",
+      body: {
+        ...emptyBody(),
+        mode: "graphql",
+        content: "",
+        contentType: "application/json",
+        query: "query Q($id: ID!) { node(id: $id) { id } }",
+        variables: '{"id":"42"}',
+      },
+    });
+    const result = buildSendArgs(request, { environment });
+    expect(result.body.mode).toBe("graphql");
+    expect(result.body.content).toBe(
+      JSON.stringify({
+        query: "query Q($id: ID!) { node(id: $id) { id } }",
+        variables: { id: "42" },
+      }),
+    );
+    expect(result.body.query).toBe("");
+    expect(result.body.variables).toBe("");
+  });
+
+  it("rejects invalid GraphQL variables", () => {
+    const request = makeRequest({
+      body: { ...emptyBody(), mode: "graphql", content: "", contentType: "application/json", query: "{ ok }", variables: "{oops" },
+    });
+    expect(() => buildSendArgs(request)).toThrow(/GraphQL Variables/);
+  });
+
+  it("keeps an explicit content type", () => {
+    const request = makeRequest({
+      method: "POST",
+      headers: [
+        { key: "Content-Type", value: "application/vnd.custom+json", enabled: true },
+      ],
+      body: { ...emptyBody(), mode: "json", content: '{"a":1}', contentType: "application/json" },
+    });
+    const result = buildSendArgs(request);
+    const types = result.headers.filter((item) => item.key.toLowerCase() === "content-type");
+    expect(types).toHaveLength(1);
+    expect(types[0].value).toBe("application/vnd.custom+json");
+  });
+
+  it("excludes disabled environment and collection variables", () => {
+    const request = makeRequest({ url: "{{base}}/x", body: { ...emptyBody(), mode: "none", content: "", contentType: "application/json" } });
+    const result = buildSendArgs(request, {
+      environment,
+      collection: {
+        id: "c1",
+        name: "集合",
+        variables: [{ id: "c", key: "token", value: "t", enabled: false, secret: false }],
+        createdAt: "",
+        updatedAt: "",
+      },
+    });
+    expect(result.url).toBe("https://api.test/x");
+    expect(result.envVars.off).toBeUndefined();
+    expect(result.collectionVars.token).toBeUndefined();
+  });
+
+  it("uses ten redirects by default", () => {
+    expect(DEFAULT_REQUEST_SETTINGS.maxRedirects).toBe(10);
+    expect(defaultRequest().settings.maxRedirects).toBe(10);
+  });
+
+  it("adds basic authorization", () => {
+    const request = makeRequest({
+      auth: { type: "basic", username: "alice", password: "secret" },
+    });
+    const result = buildSendArgs(request);
+    const header = result.headers.find((item) => item.key.toLowerCase() === "authorization");
+    expect(header?.value).toBe(`Basic ${btoa("alice:secret")}`);
+  });
+
+  it("appends enabled query parameters", () => {
+    const request = makeRequest({
+      params: [
+        { key: "a", value: "1", enabled: true },
+        { key: "off", value: "2", enabled: false },
+      ],
+    });
+    const result = buildSendArgs(request);
+    expect(result.url).toBe("https://example.com/api?a=1");
+  });
+
+  it("defaults GraphQL variables to an empty object", () => {
+    const request = makeRequest({
+      body: { ...emptyBody(), mode: "graphql", content: "", contentType: "application/json", query: "{ ping }" },
+    });
+    const result = buildSendArgs(request);
+    expect(JSON.parse(result.body.content ?? "")).toEqual({ query: "{ ping }", variables: {} });
+  });
+});

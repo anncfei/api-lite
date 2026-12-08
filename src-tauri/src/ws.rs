@@ -136,7 +136,11 @@ pub async fn connect(
     let id = args.id.clone();
     let _ = channel.send(WsEvent::Connecting);
 
-    let connect_result = tokio::time::timeout(Duration::from_secs(20), tokio_tungstenite::connect_async(request)).await;
+    let connect_result = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await;
     let (ws, response) = match connect_result {
         Ok(Ok(value)) => value,
         Ok(Err(err)) => {

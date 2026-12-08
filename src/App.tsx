@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import { Wifi, Command } from "lucide-react";
 import { useAppStore } from "./store";
 import { Sidebar } from "./components/Sidebar";
@@ -11,6 +11,7 @@ import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import { CodeDialog } from "./components/CodeDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { WsPanel } from "./components/WsPanel";
+import { Modal } from "./components/Modal";
 
 export default function App() {
   const bootstrapped = useAppStore((state) => state.bootstrapped);
@@ -24,7 +25,13 @@ export default function App() {
   const saveActive = useAppStore((state) => state.saveActive);
   const sendActive = useAppStore((state) => state.sendActive);
   const newRequest = useAppStore((state) => state.newRequest);
-  const closeTab = useAppStore((state) => state.closeTab);
+  const closeTab = useAppStore((state) => state.requestClose);
+  const pendingCloseId = useAppStore((state) => state.pendingCloseId);
+  const confirmClose = useAppStore((state) => state.confirmClose);
+  const cancelClose = useAppStore((state) => state.cancelClose);
+  const pendingCloseTab = useAppStore((state) =>
+    pendingCloseId ? state.tabs.find((tab) => tab.id === pendingCloseId) : undefined,
+  );
   const activeTabId = useAppStore((state) => state.activeTabId);
   const tabs = useAppStore((state) => state.tabs);
   const bootstrappedRef = useAppStore((state) => state.bootstrapped);
@@ -88,7 +95,6 @@ export default function App() {
           const { check } = await import("@tauri-apps/plugin-updater");
           const update = await check();
           if (!cancelled && update) {
-            const toast = (await import("sonner")).toast;
             toast(`发现新版本 v${update.version}`, {
               description: "可在设置 → 更新中下载安装，升级会保留本地数据。",
               duration: 8000,
@@ -170,6 +176,22 @@ export default function App() {
       <CodeDialog />
       <WsPanel />
       <CommandPalette />
+      {pendingCloseId ? (
+        <Modal
+          title="关闭未保存的标签？"
+          onClose={cancelClose}
+          footer={
+            <>
+              <button className="btn" onClick={cancelClose}>取消</button>
+              <button className="btn btn-danger" onClick={confirmClose}>放弃修改并关闭</button>
+            </>
+          }
+        >
+          <p className="text-ui-sm text-[var(--text-soft)]">
+            “{pendingCloseTab?.request.name || "未命名请求"}”还有未保存的修改，关闭后这些修改会丢失。
+          </p>
+        </Modal>
+      ) : null}
       <Toaster theme="dark" position="bottom-right" closeButton toastOptions={{ className: "sonner-toast" }} />
     </div>
   );

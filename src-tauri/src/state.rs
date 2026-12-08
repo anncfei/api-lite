@@ -13,10 +13,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(paths: DataPaths, db: Db, version: impl Into<String>) -> Self {
+        let http = HttpManager::new(&paths.cookies_path);
         Self {
             paths,
             db,
-            http: HttpManager::new(),
+            http,
             ws: WsManager::new(),
             version: version.into(),
         }
