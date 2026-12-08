@@ -1,7 +1,21 @@
-# v0.2.0 验证记录
+# v0.2.0 / v0.2.1 验证记录
 
 日期：2026-12-08
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.1 更新源切换
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.1_x64-setup.exe`（6,407,514 bytes，6.11 MiB） |
+| SHA-256 | `992A10AD2EE0D651E8466D67F286738A202B545A2E62AA95ABF46BDEB0B28575` |
+| Updater endpoint | `https://github.com/anncfei/api-lite/releases/latest/download/latest.json` |
+| 发布资产 | exe、`.sig`、`latest.json`、`SHA256SUMS` |
+| feed 安装包 URL | `https://github.com/anncfei/api-lite/releases/download/v0.2.1/ApiLite_0.2.1_x64-setup.exe` |
+
+- `scripts/release.ps1` 默认生成 GitHub Release 地址；本地更新测试仍用 `APILITE_UPDATE_BASE_URL`。
+- 0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1 后才能自动更新。
+- 发布时必须把 `latest.json` 上传到最新 Release；`releases/latest` 会跟随最新 Release。
 
 ## 构建
 
@@ -47,7 +61,7 @@
 5. 更新后 `apilite.exe` FileVersion/ProductVersion = 0.2.0，UI 状态栏显示 v0.2.0。
 6. 数据保留：collections=1、requests=1、environments=1、history=5；`PRAGMA user_version=2`。
 7. 截图：`shots/update-020-available.png`、`shots/update-020-installing.png`、`shots/installed-020-main.png`。
-8. 测试配置与 0.1.3 产物不纳入发布；发布包仍使用占位 HTTPS endpoint，需替换为真实地址。
+8. 测试配置与 0.1.3 产物不纳入发布；0.2.0 发布包仍是占位 endpoint，0.2.1 起改为 GitHub Release（见上节）。
 
 ## E2E
 

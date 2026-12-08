@@ -38,14 +38,15 @@ src-tauri/target/release/bundle/nsis/ApiLite_<version>_x64-setup.exe.sig
 
 ```powershell
 npm run release
-# 或只发布已有安装包
+# 或只处理已有安装包
 npm run release -SkipBuild
 ```
 
-生成：
+默认生成指向 GitHub Release 的 feed：
 
 ```
 release/feed/latest.json
+release/feed/SHA256SUMS
 release/feed/versions.json
 release/feed/ApiLite_<version>_x64-setup.exe
 release/feed/ApiLite_<version>_x64-setup.exe.sig
@@ -56,19 +57,20 @@ release/archive/...
 
 ```json
 {
-  "version": "0.1.1",
+  "version": "0.2.1",
   "notes": "release notes",
-  "pub_date": "2026-12-07T07:50:59Z",
+  "pub_date": "2026-12-08T06:23:21Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://updates.example.com/apilite/ApiLite_0.1.1_x64-setup.exe",
+      "url": "https://github.com/anncfei/api-lite/releases/download/v0.2.1/ApiLite_0.2.1_x64-setup.exe",
       "signature": "<.sig 文件内容，不是 URL>"
     }
   }
 }
 ```
 
-- `url` 必须是绝对地址；生产必须 HTTPS。
+- 默认 `url` 由 `release.ps1` 按 `https://github.com/<repo>/releases/download/v<version>/` 生成；可用 `APILITE_REPO` 覆盖仓库名。
+- 本地更新测试设置 `APILITE_UPDATE_BASE_URL=http://127.0.0.1:5900`，仍生成旧式本地 feed。
 - `signature` 是 `.sig` 文件里的 base64 文本。
 - 版本号必须是 SemVer；`pub_date` 为 RFC3339 UTC。
 - 客户端只有在 feed 版本高于当前版本时才会更新。
@@ -108,28 +110,45 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\with-msvc.ps1 npx ta
 4. 下载并安装；应用应重启为 0.1.1，数据库/环境/历史保留。
 5. 检查 `%APPDATA%\ApiLite\backups` 有更新前备份。
 
-## 5. 生产发布
+## 5. 生产发布（GitHub Release）
 
-1. 将 `release/feed` 上传到 HTTPS 静态站点（Nginx/S3/OSS/GitHub Releases + 反代）。
-2. 修改 `src-tauri/tauri.conf.json`：
+客户端 endpoint 固定为：
 
 ```json
 "plugins": {
   "updater": {
-    "endpoints": ["https://updates.example.com/apilite/latest.json"],
+    "endpoints": [
+      "https://github.com/anncfei/api-lite/releases/latest/download/latest.json"
+    ],
     "windows": { "installMode": "passive" }
   }
 }
 ```
 
-3. 移除 `dangerousInsecureTransportProtocol`（生产只允许 HTTPS）。
-4. 每次发布递增版本号，重新构建、签名、生成 feed。
-5. 可选：配置 Authenticode 证书，减少 SmartScreen 警告；这与 Tauri 的 minisign 是两套机制。
+发布步骤：
+
+1. 递增版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`）并更新 `CHANGELOG.md`。
+2. `npm run release` 构建并生成 `release/feed`（`latest.json` 内已是 GitHub Release 下载地址）。
+3. 创建 tag `v<version>` 和 GitHub Release。
+4. 上传四个资产到该 Release：
+   - `ApiLite_<version>_x64-setup.exe`
+   - `ApiLite_<version>_x64-setup.exe.sig`
+   - `release/feed/latest.json`
+   - `release/feed/SHA256SUMS`
+5. 用浏览器确认 `https://github.com/anncfei/api-lite/releases/latest/download/latest.json` 返回 200，且 `version`、`url`、`signature` 正确。
+6. 每次发布都必须把新的 `latest.json` 上传到**最新** Release；`releases/latest` 会跟随最新非预发布 Release。
+
+注意：
+
+- 当前 `releases/latest` 指向最新 Release，因此 `latest.json` 必须随每个版本重新上传；不要只上传安装包。
+- 0.2.0 安装包的 endpoint 是占位地址，无法自动更新；需要手动安装一次 0.2.1，之后才能使用 GitHub Release 自动更新。
+- 生产不需要 `dangerousInsecureTransportProtocol`；GitHub 提供 HTTPS。
+- 可选：配置 Authenticode 证书，减少 SmartScreen 警告；这与 Tauri 的 minisign 是两套机制。
 
 ## 6. 回滚与故障
 
 - 更新前自动备份数据库到 `backups/`；恢复在设置 → 数据 → 备份。
-- `allowDowngrades` 默认 true；需要降级时手动运行旧安装包（不会自动回滚）。
+- `allowDowngrades=false`；Tauri 不允许自动降级，需要降级时手动运行旧安装包（不会自动回滚）。
 - 更新失败常见原因：
   - feed 版本不高于当前；
   - `url` 不是绝对地址或 404；

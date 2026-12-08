@@ -12,14 +12,15 @@ $Conf = [IO.File]::ReadAllText($ConfPath, [Text.Encoding]::UTF8) | ConvertFrom-J
 $Version = [string]$Conf.version
 if (-not $Version) { throw "tauri.conf.json is missing version" }
 
+$Repo = if ($env:APILITE_REPO) { $env:APILITE_REPO } else { "anncfei/api-lite" }
+$Tag = "v$Version"
+$GitHubBaseUrl = "https://github.com/$Repo/releases/download/$Tag"
+$ExpectedEndpoint = "https://github.com/$Repo/releases/latest/download/latest.json"
+
 if (-not $SkipBuild) {
-  $Endpoint = $env:APILITE_UPDATE_ENDPOINT
-  if (-not $Endpoint -or $Endpoint -notmatch '^https://') {
-    throw "发布构建必须设置 APILITE_UPDATE_ENDPOINT 为 HTTPS 更新地址"
-  }
   $Configured = @($Conf.plugins.updater.endpoints)[0]
-  if ($Configured -ne $Endpoint) {
-    throw "tauri.conf.json 的 updater.endpoints 必须与 APILITE_UPDATE_ENDPOINT 一致（当前：$Configured）"
+  if ($Configured -ne $ExpectedEndpoint) {
+    throw "tauri.conf.json 的 updater.endpoints 必须是 $ExpectedEndpoint（当前：$Configured）"
   }
 }
 
@@ -48,7 +49,7 @@ $Signature = [IO.File]::ReadAllText($SignaturePath, [Text.Encoding]::UTF8).Trim(
 if (-not $Signature) { throw "Signature file is empty: $SignaturePath" }
 
 $BaseUrl = $env:APILITE_UPDATE_BASE_URL
-if (-not $BaseUrl) { $BaseUrl = "http://127.0.0.1:5900" }
+if (-not $BaseUrl) { $BaseUrl = $GitHubBaseUrl }
 $BaseUrl = $BaseUrl.TrimEnd("/")
 $Url = "$BaseUrl/$FileName"
 $PubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -106,6 +107,7 @@ $Versions = @($Versions | Sort-Object { [version]$_.version } -Descending)
 
 [IO.File]::WriteAllText((Join-Path $Feed "latest.json"), ($Latest | ConvertTo-Json -Depth 10), $Utf8)
 [IO.File]::WriteAllText($VersionsPath, ($Versions | ConvertTo-Json -Depth 10), $Utf8)
+[IO.File]::WriteAllText((Join-Path $Feed "SHA256SUMS"), ("$($Hash.ToUpperInvariant())  $FileName`r`n"), $Utf8)
 Copy-Item $Installer.FullName (Join-Path $Archive $FileName) -Force
 
 Write-Host ""
@@ -117,5 +119,11 @@ Write-Host "  sha256:   $Hash"
 Write-Host "  feed:     $Feed"
 Write-Host "  url:      $Url"
 Write-Host ""
-Write-Host "Start local feed: npm run update:server" -ForegroundColor Cyan
-Write-Host "Production: set APILITE_UPDATE_BASE_URL to an HTTPS URL and update tauri.conf.json updater.endpoints." -ForegroundColor Yellow
+Write-Host "GitHub Release:" -ForegroundColor Cyan
+Write-Host "  tag:      $Tag"
+Write-Host "  upload:   $FileName"
+Write-Host "            $FileName.sig"
+Write-Host "            latest.json"
+Write-Host "            SHA256SUMS"
+Write-Host "  endpoint: $ExpectedEndpoint"
+Write-Host "  local:    npm run update:server (set APILITE_UPDATE_BASE_URL=http://127.0.0.1:5900 when testing)" -ForegroundColor DarkGray

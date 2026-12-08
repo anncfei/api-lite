@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1] - 2026-12-08
+
+更新源切换到 GitHub Release，后续版本可直接在应用内自动更新。
+
+- `tauri.conf.json` 的 updater endpoint 改为 `https://github.com/anncfei/api-lite/releases/latest/download/latest.json`。
+- `scripts/release.ps1` 默认生成指向 GitHub Release 资产的 `latest.json` 与 `SHA256SUMS`，保留 `APILITE_UPDATE_BASE_URL` 供本地更新测试。
+- 发布时需把安装包、`.sig`、`latest.json`、`SHA256SUMS` 上传到对应 tag 的 Release；`latest.json` 会随最新 Release 被 Tauri 自动读取。
+- 0.2.0 安装包的 endpoint 是占位地址，需手动安装一次 0.2.1，之后才能使用 GitHub Release 自动更新。
+
 ## [0.2.0] - 2026-12-08
 
 “可信内核”版本：修复 5 个 P0 缺陷，补齐数据安全、临时文件生命周期与流式性能。
