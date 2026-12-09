@@ -57,11 +57,11 @@ export function defaultRequest(collectionId?: string | null): RequestDoc {
 }
 
 export function enabledPairs(pairs: KeyValue[] | undefined): KeyValue[] {
-  return (pairs ?? []).filter((item) => item.enabled && item.key.trim().length > 0);
+  return (pairs ?? []).filter((item) => item.enabled !== false && item.key.trim().length > 0);
 }
 
 export function enabledForm(fields: FormField[] | undefined): FormField[] {
-  return (fields ?? []).filter((item) => item.enabled && item.key.trim().length > 0);
+  return (fields ?? []).filter((item) => item.enabled !== false && item.key.trim().length > 0);
 }
 
 export function collectVariables(
@@ -73,7 +73,7 @@ export function collectVariables(
   const globalMap: Record<string, string> = {};
   if (Array.isArray(globals)) {
     for (const item of globals as KeyValue[]) {
-      if (item.enabled && item.key) globalMap[item.key] = item.value;
+      if (item.enabled !== false && item.key) globalMap[item.key] = item.value;
     }
   } else if (globals && typeof globals === "object") {
     for (const [key, value] of Object.entries(globals as Record<string, unknown>)) {
@@ -82,11 +82,11 @@ export function collectVariables(
   }
   const envMap: Record<string, string> = {};
   for (const item of environment?.variables ?? []) {
-    if (item.enabled && item.key) envMap[item.key] = item.value;
+    if (item.enabled !== false && item.key) envMap[item.key] = item.value;
   }
   const collectionMap: Record<string, string> = {};
   for (const item of collection?.variables ?? []) {
-    if (item.enabled && item.key) collectionMap[item.key] = item.value;
+    if (item.enabled !== false && item.key) collectionMap[item.key] = item.value;
   }
   return { runtime, env: envMap, collection: collectionMap, globals: globalMap };
 }
@@ -325,6 +325,8 @@ export function buildSendArgs(
     globalVars,
     requestSnapshot: snapshot,
     saveHistory: options.saveHistory ?? true,
+    historyDetailLevel:
+      options.globalSettings?.historyDetailLevel === "metadata" ? "metadata" : "redacted",
   };
 }
 

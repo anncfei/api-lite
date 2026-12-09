@@ -142,6 +142,8 @@ interface AppStore {
   setActiveTab: (id: string) => void;
   updateActiveRequest: (updater: (request: RequestDoc) => RequestDoc) => void;
   saveActive: () => Promise<void>;
+  saveTab: (id: string) => Promise<boolean>;
+  saveAndClose: () => Promise<void>;
   sendActive: () => Promise<void>;
   cancelActive: () => Promise<void>;
   updateSettings: (key: string, value: unknown) => Promise<void>;
@@ -190,6 +192,28 @@ export function globalVariables(settings: SettingsMap): Array<{ key: string; val
   return value.filter((item): item is { key: string; value: string; enabled: boolean } =>
     Boolean(item && typeof item === "object" && "key" in item),
   );
+}
+
+export function mergeVariables(
+  current: KeyValue[] | undefined,
+  update: Record<string, string> | undefined,
+  removed: string[] | undefined,
+): KeyValue[] {
+  const removedKeys = new Set(removed ?? []);
+  const result = (current ?? [])
+    .filter((item) => !removedKeys.has(item.key))
+    .map((item) => ({ ...item }));
+  for (const [key, value] of Object.entries(update ?? {})) {
+    if (removedKeys.has(key)) continue;
+    const existing = result.find((item) => item.key === key);
+    if (existing) {
+      existing.value = value;
+      existing.enabled = true;
+    } else {
+      result.push({ key, value, enabled: true });
+    }
+  }
+  return result;
 }
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -294,9 +318,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   openHistory: (entry) => {
+    const base = entry.request ? clone(entry.request) : defaultRequest();
     const tab: RequestTab = {
       id: uid("tab"),
-      request: { ...clone(entry.request), id: "" },
+      request: {
+        ...base,
+        id: "",
+        method: entry.method || base.method,
+        url: entry.url || base.url,
+        name: entry.name || base.name,
+      },
       dirty: true,
       response: null,
       sending: false,
@@ -375,10 +406,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
   },
 
-  saveActive: async () => {
+  saveTab: async (id) => {
     const state = get();
-    const tab = state.tabs.find((item) => item.id === state.activeTabId);
-    if (!tab) return;
+    const tab = state.tabs.find((item) => item.id === id);
+    if (!tab) return false;
     try {
       const saved = await backend.saveRequest(tab.request);
       set({
@@ -390,8 +421,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
         requests: await backend.listRequests(),
       });
       toast.success("请求已保存");
+      return true;
     } catch (error) {
       toast.error(errorMessage(error));
+      return false;
+    }
+  },
+
+  saveActive: async () => {
+    const id = get().activeTabId;
+    if (id) await get().saveTab(id);
+  },
+
+  saveAndClose: async () => {
+    const id = get().pendingCloseId;
+    if (!id) return;
+    if (await get().saveTab(id)) {
+      set({ pendingCloseId: null });
+      get().closeTab(id);
     }
   },
 
@@ -668,16 +715,40 @@ export const useAppStore = create<AppStore>((set, get) => ({
       streams.delete(tabId);
       const globals = event.globalVars ?? {};
       const currentGlobals = globalVariables(state.settings);
-      const mergedGlobals = currentGlobals.map((item) =>
-        globals[item.key] !== undefined ? { ...item, value: globals[item.key] } : item,
-      );
-      for (const [key, value] of Object.entries(globals)) {
-        if (!mergedGlobals.some((item) => item.key === key)) {
-          mergedGlobals.push({ key, value, enabled: true });
-        }
-      }
+      const mergedGlobals = mergeVariables(currentGlobals, globals, event.removedGlobals);
       const globalsChanged =
         JSON.stringify(mergedGlobals) !== JSON.stringify(currentGlobals);
+      const environment = state.environments.find(
+        (item) => item.id === String(state.settings.activeEnvId ?? ""),
+      );
+      const collection = state.collections.find((item) => item.id === tab.request.collectionId);
+      const mergedEnvironment = environment
+        ? mergeVariables(environment.variables, event.envVars, event.removedEnvVars)
+        : environment;
+      const environmentChanged = Boolean(
+        environment &&
+          mergedEnvironment &&
+          JSON.stringify(mergedEnvironment) !== JSON.stringify(environment.variables),
+      );
+      const mergedCollection = collection
+        ? mergeVariables(collection.variables, event.collectionVars, event.removedCollectionVars)
+        : undefined;
+      const collectionChanged = Boolean(
+        collection && JSON.stringify(mergedCollection) !== JSON.stringify(collection.variables),
+      );
+      const runtimeVars = {
+        ...tab.runtimeVars,
+        ...(event.variables ?? {}),
+      };
+      for (const key of event.removedVariables ?? []) delete runtimeVars[key];
+      if (!environment) {
+        Object.assign(runtimeVars, event.envVars ?? {});
+        for (const key of event.removedEnvVars ?? []) delete runtimeVars[key];
+      }
+      const warnings = [...(event.warnings ?? [])];
+      if (!environment && (Object.keys(event.envVars ?? {}).length || event.removedEnvVars?.length)) {
+        warnings.push("没有激活环境，环境变量修改已降级为当前标签的运行时变量");
+      }
       set({
         ...(globalsChanged
           ? { settings: { ...state.settings, globalVariables: mergedGlobals } }
@@ -686,7 +757,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           ...current,
           sending: false,
           terminal: true,
-          runtimeVars: { ...current.runtimeVars, ...event.variables },
+          runtimeVars,
           response: current.response
             ? {
                 ...current.response,
@@ -704,8 +775,28 @@ export const useAppStore = create<AppStore>((set, get) => ({
         })),
       });
       if (globalsChanged) {
-        void backend.setSetting("globalVariables", mergedGlobals).catch(() => undefined);
+        void backend.setSetting("globalVariables", mergedGlobals).catch((error) => {
+          toast.warning(`全局变量保存失败：${errorMessage(error)}`);
+        });
       }
+      if (environment && environmentChanged && mergedEnvironment) {
+        void backend
+          .saveEnvironment({ ...environment, variables: mergedEnvironment })
+          .then(() => get().reloadEnvironments())
+          .catch((error) => {
+            toast.warning(`环境变量保存失败：${errorMessage(error)}`);
+          });
+      }
+      if (collection && collectionChanged && mergedCollection) {
+        void backend
+          .saveCollection({ ...collection, variables: mergedCollection })
+          .then(() => get().reloadCollections())
+          .catch((error) => {
+            toast.warning(`集合变量保存失败：${errorMessage(error)}`);
+          });
+      }
+      if (warnings.length) toast.warning(warnings.join("；"));
+      if (event.historyError) toast.warning(event.historyError);
       void get().reloadHistory();
       return;
     }

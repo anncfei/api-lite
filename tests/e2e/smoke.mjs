@@ -65,6 +65,22 @@ try {
   await page.waitForFunction((needle) => document.body.innerText.includes(needle), token, { timeout: 15000 });
   console.log("HTTP smoke: ok");
 
+  await newRequest(`http://127.0.0.1:${httpPort}/set-var`);
+  await page.getByRole("button", { name: "Scripts", exact: true }).click();
+  await page.getByLabel("启用脚本").check();
+  await page.locator(".cm-content").last().click();
+  await page.keyboard.insertText(`pm.environment.set("e2eVar", "${token}");`);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.waitForFunction((needle) => document.body.innerText.includes(needle), token, { timeout: 15000 });
+  await page.locator('button[title="管理环境"]').click();
+  await page.waitForFunction(
+    (needle) => document.body.innerText.includes("e2eVar") && document.body.innerText.includes(needle),
+    token,
+    { timeout: 10000 },
+  );
+  await page.keyboard.press("Escape");
+  console.log("Variable persistence smoke: ok");
+
   await newRequest(`http://127.0.0.1:${httpPort}/sse`);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await page.waitForFunction((needle) => document.body.innerText.includes(needle), `"n":5`, { timeout: 15000 });

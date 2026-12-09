@@ -29,6 +29,7 @@ export default function App() {
   const pendingCloseId = useAppStore((state) => state.pendingCloseId);
   const confirmClose = useAppStore((state) => state.confirmClose);
   const cancelClose = useAppStore((state) => state.cancelClose);
+  const saveAndClose = useAppStore((state) => state.saveAndClose);
   const pendingCloseTab = useAppStore((state) =>
     pendingCloseId ? state.tabs.find((tab) => tab.id === pendingCloseId) : undefined,
   );
@@ -183,7 +184,8 @@ export default function App() {
           footer={
             <>
               <button className="btn" onClick={cancelClose}>取消</button>
-              <button className="btn btn-danger" onClick={confirmClose}>放弃修改并关闭</button>
+              <button className="btn" onClick={confirmClose}>放弃</button>
+              <button className="btn btn-primary" onClick={() => void saveAndClose()}>保存并关闭</button>
             </>
           }
         >

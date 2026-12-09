@@ -3,6 +3,7 @@ use crate::http::HttpManager;
 use crate::paths::DataPaths;
 use crate::ws::WsManager;
 
+#[derive(Clone)]
 pub struct AppState {
     pub paths: DataPaths,
     pub db: Db,

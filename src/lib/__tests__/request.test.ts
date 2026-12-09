@@ -117,4 +117,21 @@ describe("buildSendArgs", () => {
     const result = buildSendArgs(request);
     expect(JSON.parse(result.body.content ?? "")).toEqual({ query: "{ ping }", variables: {} });
   });
+
+  it("keeps legacy key/value rows that lack the enabled flag", () => {
+    const request = makeRequest({
+      headers: [{ key: "X-Legacy", value: "1" } as never],
+      params: [{ key: "legacy", value: "2" } as never],
+    });
+    const result = buildSendArgs(request);
+    expect(result.headers.some((item) => item.key === "X-Legacy")).toBe(true);
+    expect(result.url).toContain("legacy=2");
+  });
+
+  it("uses redacted history by default and metadata when configured", () => {
+    const redacted = buildSendArgs(makeRequest());
+    expect(redacted.historyDetailLevel).toBe("redacted");
+    const metadata = buildSendArgs(makeRequest(), { globalSettings: { historyDetailLevel: "metadata" } });
+    expect(metadata.historyDetailLevel).toBe("metadata");
+  });
 });

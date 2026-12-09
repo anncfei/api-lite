@@ -138,6 +138,11 @@ export interface ScriptOutcome {
   variables: Record<string, string>;
   envVars: Record<string, string>;
   collectionVars: Record<string, string>;
+  removedVariables?: string[];
+  removedEnvVars?: string[];
+  removedCollectionVars?: string[];
+  removedGlobals?: string[];
+  warnings?: string[];
   error?: string | null;
 }
 
@@ -176,6 +181,12 @@ export interface HttpDoneEvent {
   envVars: Record<string, string>;
   collectionVars: Record<string, string>;
   globalVars: Record<string, string>;
+  removedVariables?: string[];
+  removedEnvVars?: string[];
+  removedCollectionVars?: string[];
+  removedGlobals?: string[];
+  warnings?: string[];
+  historyError?: string | null;
 }
 
 export interface HttpErrorEvent {
@@ -253,6 +264,7 @@ export interface SendArgs {
   globalVars: Record<string, string>;
   requestSnapshot: RequestDoc;
   saveHistory: boolean;
+  historyDetailLevel?: "redacted" | "metadata";
 }
 
 export interface AppInfo {

@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Eraser, Plug, Send, Unplug, Wifi } from "lucide-react";
 import { useAppStore } from "../store";
-import type { KeyValue } from "../types";
+import type { KeyValue, WsMessage } from "../types";
 import { formatBytes, formatDateTime } from "../lib/utils";
 import { KeyValueEditor } from "./KeyValueEditor";
 import { Modal } from "./Modal";
+
+const WS_PREVIEW_LIMIT = 64 * 1024;
+
+function messagePreview(message: WsMessage): string {
+  if (message.data.length <= WS_PREVIEW_LIMIT) return message.data;
+  return `${message.data.slice(0, WS_PREVIEW_LIMIT)}\n…（预览已截断，共 ${formatBytes(message.size)}）`;
+}
 
 export function WsPanel() {
   const open = useAppStore((state) => state.wsOpen);
@@ -87,7 +94,7 @@ export function WsPanel() {
                     <span>{formatBytes(message.size)}</span>
                     <span className="ml-auto">{formatDateTime(message.at)}</span>
                   </div>
-                  <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-ui-xs text-[var(--text-soft)]">{message.data}</pre>
+                  <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-ui-xs text-[var(--text-soft)]">{messagePreview(message)}</pre>
                 </div>
               ))}
               {!messages.length ? (

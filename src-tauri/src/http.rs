@@ -11,7 +11,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Proxy};
 use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
@@ -439,26 +439,94 @@ async fn build_body(body: &BodySpec, headers: &mut HeaderMap) -> AppResult<Optio
     }
 }
 
-fn apply_script_request(request: &mut serde_json::Value, outcome: &ScriptOutcome) {
+fn apply_script_request(args: &mut SendArgs, outcome: &ScriptOutcome) -> AppResult<()> {
     if outcome.error.is_some() {
-        return;
+        return Ok(());
     }
     let Some(updated) = outcome.request.as_ref() else {
-        return;
+        return Ok(());
     };
     if let Some(method) = updated.get("method").and_then(|v| v.as_str()) {
         if !method.trim().is_empty() {
-            request["method"] = serde_json::json!(method);
+            args.method = method.to_string();
+            args.request_snapshot["method"] = serde_json::json!(method);
         }
     }
     if let Some(url) = updated.get("url").and_then(|v| v.as_str()) {
         if !url.trim().is_empty() {
-            request["url"] = serde_json::json!(url);
+            args.url = url.to_string();
+            args.request_snapshot["url"] = serde_json::json!(url);
         }
     }
     if let Some(headers) = updated.get("headers").and_then(|v| v.as_array()) {
-        request["headers"] = serde_json::Value::Array(headers.clone());
+        let pairs: Vec<HeaderPair> = headers
+            .iter()
+            .filter_map(|h| {
+                let key = h.get("key").and_then(|v| v.as_str())?;
+                let enabled = h.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                if !enabled {
+                    return None;
+                }
+                Some(HeaderPair {
+                    key: key.to_string(),
+                    value: h
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                })
+            })
+            .collect();
+        args.headers = pairs.clone();
+        args.request_snapshot["headers"] = serde_json::json!(pairs
+            .iter()
+            .map(|pair| serde_json::json!({
+                "key": pair.key,
+                "value": pair.value,
+                "enabled": true
+            }))
+            .collect::<Vec<_>>());
     }
+    if let Some(body) = updated.get("body").filter(|value| !value.is_null()) {
+        let parsed: BodySpec = serde_json::from_value(body.clone())
+            .map_err(|err| AppError::msg(format!("预请求脚本返回了不支持的请求体格式: {err}")))?;
+        const ALLOWED: &[&str] = &[
+            "",
+            "none",
+            "raw",
+            "json",
+            "xml",
+            "html",
+            "urlencoded",
+            "formdata",
+            "binary",
+            "graphql",
+        ];
+        if !ALLOWED.contains(&parsed.mode.as_str()) {
+            return Err(AppError::msg(format!(
+                "预请求脚本返回了不支持的请求体格式: {}",
+                parsed.mode
+            )));
+        }
+        args.body = parsed;
+        args.request_snapshot["body"] = body.clone();
+    }
+    Ok(())
+}
+
+async fn send_failure(
+    channel: &Channel<HttpEvent>,
+    manager: &HttpManager,
+    temp_path: &Path,
+    message: impl Into<String>,
+    cancelled: bool,
+) {
+    let _ = tokio::fs::remove_file(temp_path).await;
+    manager.save_cookies();
+    let _ = channel.send(HttpEvent::Error {
+        message: message.into(),
+        cancelled,
+    });
 }
 
 pub async fn execute(
@@ -471,6 +539,11 @@ pub async fn execute(
 ) -> AppResult<()> {
     let started = Instant::now();
     let temp_path = paths.temp_path(&args.id);
+    let mut removed_variables = Vec::new();
+    let mut removed_env_vars = Vec::new();
+    let mut removed_collection_vars = Vec::new();
+    let mut removed_global_vars = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     if tokio::fs::metadata(&temp_path).await.is_ok() {
         let _ = tokio::fs::remove_file(&temp_path).await;
     }
@@ -494,38 +567,22 @@ pub async fn execute(
                 });
                 return Ok(());
             }
-            let mut snapshot = args.request_snapshot.clone();
-            apply_script_request(&mut snapshot, &outcome);
-            if let Some(url) = snapshot.get("url").and_then(|v| v.as_str()) {
-                args.url = url.to_string();
-            }
-            if let Some(method) = snapshot.get("method").and_then(|v| v.as_str()) {
-                args.method = method.to_string();
-            }
-            if let Some(headers) = snapshot.get("headers").and_then(|v| v.as_array()) {
-                args.headers = headers
-                    .iter()
-                    .filter_map(|h| {
-                        let key = h.get("key").and_then(|v| v.as_str())?;
-                        let enabled = h.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                        if !enabled {
-                            return None;
-                        }
-                        Some(HeaderPair {
-                            key: key.to_string(),
-                            value: h
-                                .get("value")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                        })
-                    })
-                    .collect();
+            if let Err(err) = apply_script_request(&mut args, &outcome) {
+                let _ = channel.send(HttpEvent::Error {
+                    message: format!("预请求脚本错误: {err}"),
+                    cancelled: false,
+                });
+                return Ok(());
             }
             args.variables = outcome.variables.clone();
             args.env_vars = outcome.env_vars.clone();
             args.collection_vars = outcome.collection_vars.clone();
             args.global_vars = outcome.global_vars.clone();
+            removed_variables = outcome.removed_variables.clone();
+            removed_env_vars = outcome.removed_env_vars.clone();
+            removed_collection_vars = outcome.removed_collection_vars.clone();
+            removed_global_vars = outcome.removed_global_vars.clone();
+            warnings.extend(outcome.warnings.clone());
         }
     }
 
@@ -583,7 +640,20 @@ pub async fn execute(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let mut file = tokio::fs::File::create(&temp_path).await?;
+    let mut file = match tokio::fs::File::create(&temp_path).await {
+        Ok(file) => file,
+        Err(err) => {
+            send_failure(
+                &channel,
+                manager,
+                &temp_path,
+                format!("创建临时响应文件失败: {err}"),
+                false,
+            )
+            .await;
+            return Ok(());
+        }
+    };
     let mut stream = response.bytes_stream();
     let mut total: u64 = 0;
     let mut display_sent: usize = 0;
@@ -607,7 +677,10 @@ pub async fn execute(
                             break;
                         }
                         use tokio::io::AsyncWriteExt;
-                        file.write_all(&bytes).await?;
+                        if let Err(err) = file.write_all(&bytes).await {
+                            stream_error = Some(format!("写入临时响应文件失败: {err}"));
+                            break;
+                        }
                         if preview.len() < DISPLAY_LIMIT {
                             let remaining = DISPLAY_LIMIT - preview.len();
                             preview.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
@@ -639,36 +712,32 @@ pub async fn execute(
     }
 
     use tokio::io::AsyncWriteExt;
-    let _ = file.flush().await;
+    if let Err(err) = file.flush().await {
+        if stream_error.is_none() {
+            stream_error = Some(format!("刷新临时响应文件失败: {err}"));
+        }
+    }
     drop(file);
 
     if let Some(message) = stream_error {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        manager.save_cookies();
-        let _ = channel.send(HttpEvent::Error {
-            message,
-            cancelled: false,
-        });
+        send_failure(&channel, manager, &temp_path, message, false).await;
         return Ok(());
     }
 
     if cancelled {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        manager.save_cookies();
-        let _ = channel.send(HttpEvent::Error {
-            message: "请求已取消".to_string(),
-            cancelled: true,
-        });
+        send_failure(&channel, manager, &temp_path, "请求已取消", true).await;
         return Ok(());
     }
 
     if total > HARD_LIMIT {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        manager.save_cookies();
-        let _ = channel.send(HttpEvent::Error {
-            message: "响应超过 300MB 上限，已停止下载".to_string(),
-            cancelled: false,
-        });
+        send_failure(
+            &channel,
+            manager,
+            &temp_path,
+            "响应超过 300MB 上限，已停止下载",
+            false,
+        )
+        .await;
         return Ok(());
     }
 
@@ -709,11 +778,17 @@ pub async fn execute(
             args.env_vars = outcome.env_vars;
             args.collection_vars = outcome.collection_vars;
             args.global_vars = outcome.global_vars;
+            removed_variables = outcome.removed_variables;
+            removed_env_vars = outcome.removed_env_vars;
+            removed_collection_vars = outcome.removed_collection_vars;
+            removed_global_vars = outcome.removed_global_vars;
+            warnings.extend(outcome.warnings);
         }
     }
 
     manager.save_cookies();
 
+    let mut history_error: Option<String> = None;
     let history_id = if args.save_history {
         let preview_text = decode_preview(&preview, &content_type);
         let history = serde_json::json!({
@@ -732,7 +807,16 @@ pub async fn execute(
             },
             "tests": tests.clone(),
         });
-        db.history_add(history).ok()
+        let level = args.history_detail_level.clone();
+        match db.blocking(move |db| db.history_add(history, &level)).await {
+            Ok(id) => Some(id),
+            Err(err) => {
+                let message = format!("历史记录写入失败: {err}");
+                log::warn!("{message}");
+                history_error = Some(message);
+                None
+            }
+        }
     } else {
         None
     };
@@ -756,6 +840,12 @@ pub async fn execute(
         env_vars: args.env_vars,
         collection_vars: args.collection_vars,
         global_vars: args.global_vars,
+        removed_variables,
+        removed_env_vars,
+        removed_collection_vars,
+        removed_global_vars,
+        warnings,
+        history_error,
     });
     Ok(())
 }
@@ -827,6 +917,94 @@ fn save_cookies(provider: &Arc<reqwest_cookie_store::CookieStoreMutex>, path: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn failure_helper_removes_temp_and_sends_one_error() {
+        let base =
+            std::env::temp_dir().join(format!("apilite-http-failure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = DataPaths::from_base(base.clone()).unwrap();
+        let temp = paths.temp_path("fail");
+        std::fs::write(&temp, b"partial").unwrap();
+        let manager = HttpManager::new(&paths.cookies_path);
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = count.clone();
+        let channel = Channel::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        send_failure(&channel, &manager, &temp, "写入失败", false).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(!temp.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    fn script_args() -> SendArgs {
+        serde_json::from_value(serde_json::json!({
+            "id": "x",
+            "method": "GET",
+            "url": "https://example.com/old",
+            "requestSnapshot": {"method": "GET", "url": "https://example.com/old", "body": {"mode": "none"}}
+        }))
+        .unwrap()
+    }
+
+    fn script_outcome(request: serde_json::Value) -> ScriptOutcome {
+        ScriptOutcome {
+            request: Some(request),
+            tests: Vec::new(),
+            logs: Vec::new(),
+            variables: HashMap::new(),
+            env_vars: HashMap::new(),
+            collection_vars: HashMap::new(),
+            global_vars: HashMap::new(),
+            removed_variables: Vec::new(),
+            removed_env_vars: Vec::new(),
+            removed_collection_vars: Vec::new(),
+            removed_global_vars: Vec::new(),
+            warnings: Vec::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn applies_scripted_method_url_headers_and_body() {
+        let mut args = script_args();
+        let outcome = script_outcome(serde_json::json!({
+            "method": "POST",
+            "url": "https://example.com/new",
+            "headers": [
+                {"key": "X-Script", "value": "yes", "enabled": true},
+                {"key": "X-Off", "value": "no", "enabled": false}
+            ],
+            "body": {"mode": "json", "content": "{\"ok\":true}"}
+        }));
+        apply_script_request(&mut args, &outcome).unwrap();
+        assert_eq!(args.method, "POST");
+        assert_eq!(args.url, "https://example.com/new");
+        assert_eq!(args.body.mode, "json");
+        assert_eq!(args.body.content.as_deref(), Some("{\"ok\":true}"));
+        assert_eq!(args.request_snapshot["method"], "POST");
+        assert_eq!(args.request_snapshot["url"], "https://example.com/new");
+        assert!(args
+            .headers
+            .iter()
+            .any(|pair| pair.key == "X-Script" && pair.value == "yes"));
+        assert!(!args.headers.iter().any(|pair| pair.key == "X-Off"));
+    }
+
+    #[test]
+    fn rejects_unsupported_scripted_body_mode() {
+        let mut args = script_args();
+        let outcome = script_outcome(serde_json::json!({
+            "body": {"mode": "unknown-mode", "content": "x"}
+        }));
+        let error = apply_script_request(&mut args, &outcome)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("不支持的请求体格式"), "{error}");
+    }
 
     #[tokio::test]
     async fn parses_headers_and_rejects_host() {

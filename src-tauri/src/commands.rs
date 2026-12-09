@@ -30,106 +30,138 @@ pub fn app_info(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn collections_list(state: State<'_, AppState>) -> Result<Value, String> {
-    state
-        .db
-        .collections_list()
-        .map(Value::Array)
+pub async fn collections_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(|db| db.collections_list().map(Value::Array))
+        .await
         .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn collection_save(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.collection_save(data).map_err(err_string)
+pub async fn collection_save(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.collection_save(data))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn collection_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.db.collection_delete(&id).map_err(err_string)
+pub async fn collection_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.collection_delete(&id))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn requests_list(
+pub async fn requests_list(
     collection_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
-    state
-        .db
-        .requests_list(collection_id.as_deref())
-        .map(Value::Array)
+    let db = state.db.clone();
+    db.blocking(move |db| db.requests_list(collection_id.as_deref()).map(Value::Array))
+        .await
         .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn request_save(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.request_save(data).map_err(err_string)
-}
-
-#[tauri::command]
-pub fn request_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.db.request_delete(&id).map_err(err_string)
-}
-
-#[tauri::command]
-pub fn environments_list(state: State<'_, AppState>) -> Result<Value, String> {
-    state
-        .db
-        .environments_list()
-        .map(Value::Array)
+pub async fn request_save(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.request_save(data))
+        .await
         .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn environment_save(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.environment_save(data).map_err(err_string)
+pub async fn request_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.request_delete(&id))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn environment_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.db.environment_delete(&id).map_err(err_string)
+pub async fn environments_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(|db| db.environments_list().map(Value::Array))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn settings_get(state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.settings_get().map_err(err_string)
+pub async fn environment_save(data: Value, state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.environment_save(data))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn settings_set(patch: Value, state: State<'_, AppState>) -> Result<Value, String> {
-    state.db.settings_set(&patch).map_err(err_string)
+pub async fn environment_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.environment_delete(&id))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn history_list(
+pub async fn settings_get(state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(|db| db.settings_get())
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn settings_set(patch: Value, state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.settings_set(&patch))
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn history_list(
     limit: Option<i64>,
     offset: Option<i64>,
     query: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
-    state
-        .db
-        .history_list(
+    let db = state.db.clone();
+    db.blocking(move |db| {
+        db.history_list(
             limit.unwrap_or(200).clamp(1, 2000),
             offset.unwrap_or(0).max(0),
             query.as_deref(),
         )
         .map(Value::Array)
+    })
+    .await
+    .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn history_add(data: Value, state: State<'_, AppState>) -> Result<String, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.history_add(data, "redacted"))
+        .await
         .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn history_add(data: Value, state: State<'_, AppState>) -> Result<String, String> {
-    state.db.history_add(data).map_err(err_string)
+pub async fn history_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.history_delete(&id))
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub fn history_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.db.history_delete(&id).map_err(err_string)
-}
-
-#[tauri::command]
-pub fn history_clear(state: State<'_, AppState>) -> Result<(), String> {
-    state.db.history_clear().map_err(err_string)
+pub async fn history_clear(state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    db.blocking(|db| db.history_clear())
+        .await
+        .map_err(err_string)
 }
 
 #[tauri::command]
@@ -224,10 +256,12 @@ pub async fn script_run(args: ScriptRunArgs) -> Result<ScriptOutcome, String> {
 }
 
 #[tauri::command]
-pub fn backup_create(state: State<'_, AppState>) -> Result<Value, String> {
-    let path = state
-        .db
-        .backup(&state.paths.backups_dir)
+pub async fn backup_create(state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    let dir = state.paths.backups_dir.clone();
+    let path = db
+        .blocking(move |db| db.backup(&dir))
+        .await
         .map_err(err_string)?;
     Ok(json!({
         "path": path.to_string_lossy(),
@@ -243,11 +277,12 @@ pub fn backup_list(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn backup_restore(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn backup_restore(name: String, state: State<'_, AppState>) -> Result<(), String> {
     let path = state.paths.backup_file(&name).map_err(err_string)?;
-    state
-        .db
-        .schedule_restore(&state.paths, &path)
+    let db = state.db.clone();
+    let paths = state.paths.clone();
+    db.blocking(move |db| db.schedule_restore(&paths, &path))
+        .await
         .map_err(err_string)
 }
 
@@ -262,8 +297,12 @@ pub fn temp_clear(state: State<'_, AppState>) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub fn data_reset(state: State<'_, AppState>) -> Result<(), String> {
-    state.db.schedule_reset(&state.paths).map_err(err_string)
+pub async fn data_reset(state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    let paths = state.paths.clone();
+    db.blocking(move |db| db.schedule_reset(&paths))
+        .await
+        .map_err(err_string)
 }
 
 fn open_in_explorer(path: &Path) -> AppResult<()> {
