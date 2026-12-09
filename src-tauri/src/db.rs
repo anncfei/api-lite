@@ -99,17 +99,26 @@ impl Db {
     }
 
     fn backup_before_migration(&self, paths: &DataPaths) -> AppResult<()> {
-        let version: i64 = self
-            .lock()?
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version != 1 || !paths.db_path.exists() {
+        let conn = self.lock()?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version >= 3 || !paths.db_path.exists() {
             return Ok(());
         }
-        let _: i64 = self
-            .lock()?
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        let has_tables: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('collections','history')",
+            [],
+            |row| row.get(0),
+        )?;
+        if version == 0 && has_tables == 0 {
+            return Ok(());
+        }
+        drop(conn);
+        self.lock()?
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, i64>(0)
+            })?;
         let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-        let target = paths.backups_dir.join(format!("pre-v2-{stamp}.db"));
+        let target = paths.backups_dir.join(format!("pre-v3-{stamp}.db"));
         std::fs::copy(&paths.db_path, &target)?;
         log::info!("升级前已备份数据库到 {}", target.display());
         Ok(())
@@ -119,6 +128,21 @@ impl Db {
         self.conn
             .lock()
             .map_err(|_| AppError::msg("数据库锁不可用"))
+    }
+
+    /// Run a synchronous SQLite operation on Tokio's blocking pool.
+    ///
+    /// All commands should use this instead of calling SQLite directly from an
+    /// async task, otherwise a slow query can block an async worker.
+    pub async fn blocking<T, F>(&self, f: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Db) -> AppResult<T> + Send + 'static,
+    {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || f(&db))
+            .await
+            .map_err(|err| AppError::msg(format!("数据库任务异常: {err}")))?
     }
 
     fn migrate(&self) -> AppResult<()> {
@@ -184,6 +208,39 @@ impl Db {
                 )?;
             }
             tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+        }
+        if version < 3 {
+            let tx = conn.transaction()?;
+            let rows: Vec<(String, String)> = {
+                let mut stmt = tx.prepare("SELECT id, data FROM history")?;
+                let mapped = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            };
+            for (id, raw) in rows {
+                let mut data: Value = match serde_json::from_str(&raw) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        log::warn!("历史记录 {id} 无法解析，已替换为最小安全结构: {err}");
+                        json!({
+                            "id": id,
+                            "name": "历史记录",
+                            "method": "",
+                            "url": "",
+                            "status": 0,
+                            "tests": [],
+                        })
+                    }
+                };
+                crate::redact::redact_history(&mut data, "redacted");
+                tx.execute(
+                    "UPDATE history SET data = ?1 WHERE id = ?2",
+                    params![serde_json::to_string(&data)?, id],
+                )?;
+            }
+            tx.pragma_update(None, "user_version", 3)?;
             tx.commit()?;
         }
         Ok(())
@@ -491,14 +548,15 @@ impl Db {
         self.settings_get()
     }
 
-    pub fn history_add(&self, data: Value) -> AppResult<String> {
+    pub fn history_add(&self, data: Value, detail_level: &str) -> AppResult<String> {
+        let mut data = data;
+        crate::redact::redact_history(&mut data, detail_level);
         let id = data
             .get("id")
             .and_then(Value::as_str)
             .filter(|v| !v.is_empty())
             .map(str::to_string)
             .unwrap_or_else(new_id);
-        let mut data = data;
         data["id"] = json!(id);
         let ts = now();
         data["createdAt"] = json!(ts);
@@ -705,10 +763,16 @@ mod tests {
     #[test]
     fn stores_and_searches_history() {
         let (db, _paths, base) = temp_db("history");
-        db.history_add(json!({"method": "GET", "url": "https://example.com/one"}))
-            .unwrap();
-        db.history_add(json!({"method": "POST", "url": "https://example.com/two"}))
-            .unwrap();
+        db.history_add(
+            json!({"method": "GET", "url": "https://example.com/one"}),
+            "redacted",
+        )
+        .unwrap();
+        db.history_add(
+            json!({"method": "POST", "url": "https://example.com/two"}),
+            "redacted",
+        )
+        .unwrap();
         let all = db.history_list(10, 0, None).unwrap();
         assert_eq!(all.len(), 2);
         let found = db.history_list(10, 0, Some("two")).unwrap();
@@ -752,9 +816,85 @@ mod tests {
         let backups: Vec<_> = std::fs::read_dir(&paths.backups_dir)
             .unwrap()
             .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("pre-v2-"))
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("pre-v"))
             .collect();
         assert!(!backups.is_empty());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migrates_history_to_v3_with_redaction() {
+        let base = std::env::temp_dir().join(format!("apilite-db-v3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = DataPaths::from_base(base.clone()).unwrap();
+        {
+            let conn = Connection::open(&paths.db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE collections(id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE requests(id TEXT PRIMARY KEY, collection_id TEXT, folder_id TEXT, name TEXT, data TEXT, sort_order INTEGER, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE environments(id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE history(id TEXT PRIMARY KEY, data TEXT, created_at TEXT);
+                 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+            let history = json!({
+                "id": "h1",
+                "name": "旧历史",
+                "method": "POST",
+                "url": "https://example.com/path?token=secret-value",
+                "request": {
+                    "method": "POST",
+                    "url": "https://example.com/path?token=secret-value",
+                    "headers": [{"key": "Authorization", "value": "Bearer top-secret", "enabled": true}],
+                    "body": {"mode": "json", "content": "{\"password\":\"hunter2\"}"}
+                },
+                "status": 200
+            });
+            conn.execute(
+                "INSERT INTO history(id, data, created_at) VALUES(?1, ?2, ?3)",
+                params!["h1", history.to_string(), "2026-01-01"],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&paths.db_path, &paths).unwrap();
+        let list = db.history_list(10, 0, None).unwrap();
+        assert_eq!(list.len(), 1);
+        let stored = list[0].to_string();
+        assert!(!stored.contains("secret-value"), "{stored}");
+        assert!(!stored.contains("top-secret"), "{stored}");
+        assert!(!stored.contains("hunter2"), "{stored}");
+        let version: i64 = db
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn handles_concurrent_blocking_db_access() {
+        let (db, _paths, base) = temp_db("blocking");
+        let mut tasks = Vec::new();
+        for index in 0..32 {
+            let db = db.clone();
+            tasks.push(tokio::spawn(async move {
+                db.blocking(move |db| {
+                    db.history_add(
+                        json!({"method": "GET", "url": format!("https://example.com/{index}")}),
+                        "redacted",
+                    )
+                })
+                .await
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        assert_eq!(db.history_list(100, 0, None).unwrap().len(), 32);
+        drop(db);
         let _ = std::fs::remove_dir_all(base);
     }
 }

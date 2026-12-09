@@ -27,7 +27,7 @@
 - HTTP 请求在 Tokio 异步任务中执行，`CancellationToken` 支持取消；响应块通过 Channel 推给前端。
 - WebSocket 每条连接一个 Tokio 任务；事件通过 Channel 推送。
 - QuickJS 脚本运行在 `tauri::async_runtime::spawn_blocking` 中，因为 `rquickjs::Runtime` 不是 `Send`；每次执行新建 Runtime/Context，禁止 `require`/网络，1.5 秒中断 + 64 MB 内存上限。
-- SQLite 连接包在 `Arc<Mutex<Connection>>` 中；WAL 模式，退出时 checkpoint，更新前 `VACUUM INTO` 备份。
+- SQLite 连接包在 `Arc<Mutex<Connection>>` 中；WAL 模式，退出时 checkpoint，更新前 `VACUUM INTO` 备份；命令层通过 `Db::blocking` 把同步操作放到 `spawn_blocking`，避免阻塞异步运行时。
 
 ## 前端结构
 
@@ -107,7 +107,7 @@ settings(key, value_json)
 
 - `environments.variables_json` 与 `collections.data` 中 `secret=true` 的值在落库前用 DPAPI 加密，读取时解密；集合文件夹变量同样处理。
 - 历史最多 2000 条，发送成功后写入；流式失败/取消不写入。
-- `PRAGMA user_version` 当前 v2；启动顺序迁移，v1→v2 前自动备份到 `backups/pre-v2-*.db`，启动执行 `PRAGMA quick_check`。
+- `PRAGMA user_version` 当前 v3；启动顺序迁移，v1→v2 前自动备份到 `backups/pre-v2-*.db`，v2→v3 前备份到 `backups/pre-v3-*.db`；迁移时对旧历史做原地脱敏，启动执行 `PRAGMA quick_check`。
 - 示例数据用 `settings.seeded=true` 一次性初始化，删除后不复活。
 
 ## 安全
@@ -122,9 +122,9 @@ settings(key, value_json)
 
 ## 测试
 
-- Rust：`cargo test`，29 个单测覆盖 HTTP/WS/QuickJS/DPAPI/存储迁移/路径白名单。
-- 前端：Vitest 18 个单测覆盖 request 构建、cURL、变量、代码生成。
-- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 服务，验证请求/响应/WS 帧。
+- Rust：`cargo test`，41 个单测覆盖 HTTP/WS/QuickJS/DPAPI/存储迁移/脱敏/路径白名单。
+- 前端：Vitest 24 个单测覆盖 request 构建、store 变量合并、cURL、变量、代码生成。
+- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 服务，验证请求/响应/WS 帧/环境变量持久化。
 - 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
 - CI：`.github/workflows/ci.yml` 在 windows-latest 执行 typecheck、前端测试、构建、fmt、clippy -D warnings、Rust 测试。
 

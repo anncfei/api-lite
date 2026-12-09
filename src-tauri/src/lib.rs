@@ -5,6 +5,7 @@ mod error;
 mod http;
 mod models;
 mod paths;
+mod redact;
 mod scripts;
 mod state;
 mod ws;

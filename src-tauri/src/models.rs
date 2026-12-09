@@ -157,6 +157,12 @@ pub struct SendArgs {
     pub request_snapshot: serde_json::Value,
     #[serde(default = "default_true")]
     pub save_history: bool,
+    #[serde(default = "default_history_detail_level")]
+    pub history_detail_level: String,
+}
+
+fn default_history_detail_level() -> String {
+    "redacted".to_string()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -169,6 +175,7 @@ pub struct TestResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum HttpEvent {
     Started {
         status: u16,
@@ -193,6 +200,12 @@ pub enum HttpEvent {
         env_vars: HashMap<String, String>,
         collection_vars: HashMap<String, String>,
         global_vars: HashMap<String, String>,
+        removed_variables: Vec<String>,
+        removed_env_vars: Vec<String>,
+        removed_collection_vars: Vec<String>,
+        removed_global_vars: Vec<String>,
+        warnings: Vec<String>,
+        history_error: Option<String>,
     },
     Error {
         message: String,
@@ -236,6 +249,11 @@ pub struct ScriptOutcome {
     pub env_vars: HashMap<String, String>,
     pub collection_vars: HashMap<String, String>,
     pub global_vars: HashMap<String, String>,
+    pub removed_variables: Vec<String>,
+    pub removed_env_vars: Vec<String>,
+    pub removed_collection_vars: Vec<String>,
+    pub removed_global_vars: Vec<String>,
+    pub warnings: Vec<String>,
     pub error: Option<String>,
 }
 

@@ -1,6 +1,8 @@
 use crate::models::{ScriptOutcome, TestResult};
 use rquickjs::{Context, Runtime};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CHAI_JS: &str = include_str!("../assets/chai.js");
@@ -33,6 +35,7 @@ var __globals = {globals};
 var __logs = [];
 var __tests = [];
 var __saved = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: __globals }};
+var __removed = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: {{}} }};
 var __scriptError = null;
 var __respHeaders = __response && Array.isArray(__response.headers) ? __response.headers : [];
 if (__response) {{
@@ -88,25 +91,25 @@ var pm = {{
   response: __response,
   variables: {{
     get: function(k) {{ return __lookup(__saved.variables, __vars, k); }},
-    set: function(k, v) {{ __saved.variables[k] = String(v); }},
-    unset: function(k) {{ delete __saved.variables[k]; }},
+    set: function(k, v) {{ __saved.variables[k] = String(v); delete __removed.variables[k]; }},
+    unset: function(k) {{ delete __saved.variables[k]; __removed.variables[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   environment: {{
     get: function(k) {{ return __lookup(__saved.environment, __env, k); }},
-    set: function(k, v) {{ __saved.environment[k] = String(v); }},
-    unset: function(k) {{ delete __saved.environment[k]; }},
+    set: function(k, v) {{ __saved.environment[k] = String(v); delete __removed.environment[k]; }},
+    unset: function(k) {{ delete __saved.environment[k]; __removed.environment[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   collectionVariables: {{
     get: function(k) {{ return __lookup(__saved.collection, __collection, k); }},
-    set: function(k, v) {{ __saved.collection[k] = String(v); }},
-    unset: function(k) {{ delete __saved.collection[k]; }}
+    set: function(k, v) {{ __saved.collection[k] = String(v); delete __removed.collection[k]; }},
+    unset: function(k) {{ delete __saved.collection[k]; __removed.collection[k] = true; }}
   }},
   globals: {{
     get: function(k) {{ return __saved.globals[k]; }},
-    set: function(k, v) {{ __saved.globals[k] = String(v); }},
-    unset: function(k) {{ delete __saved.globals[k]; }}
+    set: function(k, v) {{ __saved.globals[k] = String(v); delete __removed.globals[k]; }},
+    unset: function(k) {{ delete __saved.globals[k]; __removed.globals[k] = true; }}
   }},
   test: function(name, fn) {{
     try {{
@@ -148,6 +151,10 @@ globalThis.__collect = function() {{
     envVars: __saved.environment,
     collectionVars: __saved.collection,
     globals: __saved.globals,
+    removedVariables: Object.keys(__removed.variables),
+    removedEnvVars: Object.keys(__removed.environment),
+    removedCollectionVars: Object.keys(__removed.collection),
+    removedGlobalVars: Object.keys(__removed.globals),
     error: __scriptError
   }});
 }};
@@ -209,6 +216,18 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
             })
             .unwrap_or_default()
     };
+    let string_list = |key: &str| -> Vec<String> {
+        value
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     ScriptOutcome {
         request: value.get("request").cloned(),
         tests,
@@ -217,6 +236,11 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
         env_vars: to_map("envVars"),
         collection_vars: to_map("collectionVars"),
         global_vars: to_map("globals"),
+        removed_variables: string_list("removedVariables"),
+        removed_env_vars: string_list("removedEnvVars"),
+        removed_collection_vars: string_list("removedCollectionVars"),
+        removed_global_vars: string_list("removedGlobalVars"),
+        warnings: Vec::new(),
         error: value
             .get("error")
             .and_then(|v| v.as_str())
@@ -249,6 +273,11 @@ pub fn execute(
         env_vars: env_vars.clone(),
         collection_vars: collection_vars.clone(),
         global_vars: global_vars.clone(),
+        removed_variables: Vec::new(),
+        removed_env_vars: Vec::new(),
+        removed_collection_vars: Vec::new(),
+        removed_global_vars: Vec::new(),
+        warnings: Vec::new(),
         error: None,
     };
 
@@ -262,8 +291,17 @@ pub fn execute(
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);
 
+    let timed_out_flag = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + Duration::from_millis(SCRIPT_TIMEOUT_MS);
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    let interrupt_flag = timed_out_flag.clone();
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        if Instant::now() >= deadline {
+            interrupt_flag.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    })));
 
     let context = match Context::full(&runtime) {
         Ok(context) => context,
@@ -304,10 +342,8 @@ pub fn execute(
         } else {
             let _ = ctx.eval::<(), _>("var chai = module.exports;");
         }        let wrapped = format!("(function() {{\n{code}\n}})();");
-        let eval_started = Instant::now();
         let script_result = ctx.eval::<(), _>(wrapped.as_str());
-        let timed_out = eval_started.elapsed()
-            >= Duration::from_millis(SCRIPT_TIMEOUT_MS.saturating_sub(200));
+        let timed_out = timed_out_flag.load(Ordering::SeqCst);
         let script_error = script_result.err().map(|err| err.to_string());
 
         let collected = ctx
@@ -384,6 +420,32 @@ mod tests {
         );
         assert_eq!(outcome.tests.len(), 1);
         assert!(!outcome.tests[0].passed);
+    }
+
+    #[test]
+    fn reports_unset_tombstones() {
+        let mut env = HashMap::new();
+        env.insert("token".to_string(), "abc".to_string());
+        let mut globals = HashMap::new();
+        globals.insert("tenant".to_string(), "acme".to_string());
+        let outcome = execute(
+            "test",
+            "pm.environment.unset('token'); pm.globals.unset('tenant');",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &HashMap::new(),
+            &env,
+            &HashMap::new(),
+            &globals,
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.removed_env_vars.iter().any(|key| key == "token"));
+        assert!(outcome
+            .removed_global_vars
+            .iter()
+            .any(|key| key == "tenant"));
+        assert!(outcome.env_vars.is_empty());
+        assert!(outcome.global_vars.is_empty());
     }
 
     #[test]

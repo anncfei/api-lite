@@ -9,9 +9,9 @@ ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman �
 - **HTTP**：GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS；Query、Headers、Raw/JSON/XML/HTML、URL Encoded、Form Data、Binary、GraphQL 请求体；Basic/Bearer/API Key 认证（OAuth2 客户端凭证/授权码列为 v0.4）。
 - **响应**：状态码/耗时/大小/HTTP 版本；Pretty/Raw/HTML 预览/Hex；响应头、Cookie、测试结果、重定向时间线；SSE 流式展示；下载临时文件；10 MB 展示上限（完整响应可保存）；UTF-8/GB18030 自动识别。
 - **WebSocket**：连接/断开、子协议、握手 Header、文本/二进制帧、Ping/Pong、消息历史。
-- **变量**：Global / Collection / Environment / Runtime 四级优先级，`{{var}}` 递归解析，动态变量（`$randomUUID`、`$timestamp` 等），secret 使用 Windows DPAPI 加密落库。
+- **变量**：Global / Collection / Environment / Runtime 四级优先级，`{{var}}` 递归解析，动态变量（`$randomUUID`、`$timestamp` 等），secret 使用 Windows DPAPI 加密落库；脚本读写/删除按作用域持久化，无激活环境时降级为运行时变量并提示。
 - **脚本**：QuickJS 沙箱，Pre-request / Tests，`pm` API 子集 + Chai 断言；1.5 秒超时、64 MB 内存上限，禁止网络与 `require`。
-- **集合与历史**：集合/文件夹/请求树、环境管理、请求历史（上限 2000 条）、请求保存。
+- **集合与历史**：集合/文件夹/请求树、环境管理、请求历史（上限 2000 条，默认脱敏，可切换仅元数据）、请求保存。
 - **导入导出**：cURL（PowerShell/cmd/bash 续行）、HAR、Postman v2.1；导出 Postman 集合与 cURL。
 - **代码生成**：cURL（bash/PowerShell）、JavaScript fetch、Python requests、Go net/http。
 - **网络**：代理、TLS 校验开关、HTTP/2、重定向控制、超时、取消、Cookie 持久化。
@@ -82,13 +82,13 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.2.1](https://github.com/anncfei/api-lite/releases/tag/v0.2.1)（`ApiLite_0.2.1_x64-setup.exe`，6.11 MiB）
+- 安装包：[GitHub Releases · v0.2.2](https://github.com/anncfei/api-lite/releases/tag/v0.2.2)（`ApiLite_0.2.2_x64-setup.exe`，6.22 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`992A10AD2EE0D651E8466D67F286738A202B545A2E62AA95ABF46BDEB0B28575`
-- 已验证：0.1.2 → 0.2.0 应用内更新、数据库自动备份、集合/环境/历史保留、更新后版本显示 0.2.0。
+- SHA-256：`55C363E6761A288DF139EA043A53E8F46EF695BB6EDF5786353BBCB95AE7128F`
+- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移（见验证文档）。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
-- 0.1.2 重点：全部下拉框替换为统一 Radix Select；界面字体整体放大并支持四档缩放。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
+- 0.2.2 重点：变量读写/删除按作用域持久化，历史默认脱敏并支持仅元数据，SQLite 访问异步化，错误路径单终态，预请求脚本可重建请求体，WebSocket 增加队列/消息上限；测试增至 65 个。
 
 ## 更新发布
 
@@ -118,14 +118,14 @@ npm run release
 ## 测试
 
 ```powershell
-npm run test:web       # 18 个前端单测（request/curl/variables/codegen）
-npm run test:rust      # 29 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储/路径）
+npm run test:web       # 24 个前端单测（request/store/curl/variables/codegen）
+npm run test:rust      # 41 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
 ```
 
-E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发四条链路。
+E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发、环境变量持久化五条链路。
 
 ## 已知限制
 

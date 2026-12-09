@@ -174,6 +174,22 @@ export function SettingsDialog() {
                 </div>
               </Group>
 
+              <Group title="历史记录">
+                <Row label="保存详情">
+                  <select
+                    className="select h-7 w-48"
+                    value={String(settings.historyDetailLevel ?? "redacted")}
+                    onChange={(event) => patch("historyDetailLevel", event.target.value)}
+                  >
+                    <option value="redacted">脱敏（推荐）</option>
+                    <option value="metadata">仅元数据</option>
+                  </select>
+                </Row>
+                <p className="px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
+                  脱敏模式会隐藏敏感请求头、URL 参数、认证信息和请求体；仅元数据只保留方法、地址、状态、耗时与大小。
+                </p>
+              </Group>
+
               <Group title="备份">
                 <div className="mb-2 flex items-center gap-2">
                   <button className="btn btn-outline h-7" onClick={() => void createBackup()}>

@@ -1,7 +1,23 @@
-# v0.2.0 / v0.2.1 验证记录
+# v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
-日期：2026-12-08
+日期：2026-12-09
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.2
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.2_x64-setup.exe`（6,522,760 bytes，6.22 MiB） |
+| SHA-256 | `55C363E6761A288DF139EA043A53E8F46EF695BB6EDF5786353BBCB95AE7128F` |
+| 签名 | `ApiLite_0.2.2_x64-setup.exe.sig`（minisign） |
+| 自动化测试 | Rust 41/41、Web 24/24、E2E 5/5 |
+| 数据库 | `user_version=3`；v2→v3 迁移前 `pre-v3-*.db` |
+
+- 迁移验收：用 v2 备份（`apilite-20261208-034359.db`，5 条历史）替换当前库，安装 0.2.1 测试构建并启动；启动后 `user_version=3`、history=5，生成 `pre-v3-20261209-022438.db`。
+- 更新验收：0.2.1 测试构建使用本地 feed（`http://127.0.0.1:5900/latest.json`）检查更新，显示“新版本 v0.2.2”；点击“下载并安装”后应用退出、安装器接管并自动重启，`apilite.exe` 版本变为 0.2.2。
+- 更新前备份：`apilite-20261209-022705.db`；更新后 `user_version=3`、history=5、environment=1。
+- 截图：`shots/update-022-available.png`。
+- 测试用的 `tauri.updatetest.conf.json`、0.2.1 测试安装包与临时脚本已删除，不纳入发布。
 
 ## v0.2.1 更新源切换
 

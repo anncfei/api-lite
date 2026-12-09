@@ -13,9 +13,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
+const OUTBOUND_QUEUE: usize = 256;
+const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
 struct WsConn {
     token: CancellationToken,
-    sender: mpsc::UnboundedSender<Message>,
+    sender: mpsc::Sender<Message>,
 }
 
 #[derive(Clone, Default)]
@@ -28,7 +31,7 @@ impl WsManager {
         Self::default()
     }
 
-    fn insert(&self, id: &str, token: CancellationToken, sender: mpsc::UnboundedSender<Message>) {
+    fn insert(&self, id: &str, token: CancellationToken, sender: mpsc::Sender<Message>) {
         if let Ok(mut map) = self.conns.lock() {
             if let Some(old) = map.remove(id) {
                 old.token.cancel();
@@ -51,26 +54,41 @@ impl WsManager {
         let conn = map
             .get(id)
             .ok_or_else(|| AppError::msg("WebSocket 未连接"))?;
+        if data.len() > MAX_MESSAGE_BYTES {
+            return Err(AppError::msg(format!(
+                "WebSocket 单条消息不能超过 {} MiB",
+                MAX_MESSAGE_BYTES / 1024 / 1024
+            )));
+        }
         let message = match kind {
             "binary" => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(data)
                     .map_err(|_| AppError::msg("二进制消息不是有效 base64"))?;
+                if bytes.len() > MAX_MESSAGE_BYTES {
+                    return Err(AppError::msg(format!(
+                        "WebSocket 单条消息不能超过 {} MiB",
+                        MAX_MESSAGE_BYTES / 1024 / 1024
+                    )));
+                }
                 Message::Binary(Bytes::from(bytes))
             }
             "ping" => Message::Ping(Bytes::new()),
             _ => Message::Text(data.to_string().into()),
         };
-        conn.sender
-            .send(message)
-            .map_err(|_| AppError::msg("WebSocket 已关闭"))?;
+        conn.sender.try_send(message).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                AppError::msg("WebSocket 发送队列已满，请稍后再试")
+            }
+            mpsc::error::TrySendError::Closed(_) => AppError::msg("WebSocket 已关闭"),
+        })?;
         Ok(())
     }
 
     pub fn close(&self, id: &str) {
         if let Ok(mut map) = self.conns.lock() {
             if let Some(conn) = map.remove(id) {
-                let _ = conn.sender.send(Message::Close(None));
+                let _ = conn.sender.try_send(Message::Close(None));
                 conn.token.cancel();
             }
         }
@@ -131,7 +149,7 @@ pub async fn connect(
     token: CancellationToken,
 ) -> AppResult<()> {
     let request = request_from_args(&args)?;
-    let (sender, mut receiver) = mpsc::unbounded_channel::<Message>();
+    let (sender, mut receiver) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
     manager.insert(&args.id, token.clone(), sender);
     let id = args.id.clone();
     let _ = channel.send(WsEvent::Connecting);
@@ -190,6 +208,15 @@ pub async fn connect(
             inbound = stream.next() => {
                 match inbound {
                     Some(Ok(Message::Text(text))) => {
+                        if text.len() > MAX_MESSAGE_BYTES {
+                            let _ = channel.send(WsEvent::Error {
+                                message: format!(
+                                    "收到超过 {} MiB 的 WebSocket 消息，已忽略",
+                                    MAX_MESSAGE_BYTES / 1024 / 1024
+                                ),
+                            });
+                            continue;
+                        }
                         let data = text.to_string();
                         let _ = channel.send(WsEvent::Message {
                             direction: "in".to_string(),
@@ -200,6 +227,15 @@ pub async fn connect(
                         });
                     }
                     Some(Ok(Message::Binary(bytes))) => {
+                        if bytes.len() > MAX_MESSAGE_BYTES {
+                            let _ = channel.send(WsEvent::Error {
+                                message: format!(
+                                    "收到超过 {} MiB 的 WebSocket 消息，已忽略",
+                                    MAX_MESSAGE_BYTES / 1024 / 1024
+                                ),
+                            });
+                            continue;
+                        }
                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
                         let _ = channel.send(WsEvent::Message {
                             direction: "in".to_string(),
@@ -256,5 +292,24 @@ mod tests {
             protocols: Vec::new(),
         };
         assert!(request_from_args(&args).is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_outbound_message() {
+        let manager = WsManager::new();
+        let (sender, _receiver) = mpsc::channel(OUTBOUND_QUEUE);
+        manager.insert("x", CancellationToken::new(), sender);
+        let oversized = "a".repeat(MAX_MESSAGE_BYTES + 1);
+        assert!(manager.send("x", "text", &oversized).is_err());
+    }
+
+    #[test]
+    fn reports_full_outbound_queue() {
+        let manager = WsManager::new();
+        let (sender, _receiver) = mpsc::channel(1);
+        manager.insert("x", CancellationToken::new(), sender);
+        manager.send("x", "text", "first").unwrap();
+        let error = manager.send("x", "text", "second").unwrap_err().to_string();
+        assert!(error.contains("队列已满"), "{error}");
     }
 }

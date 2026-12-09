@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.2] - 2026-12-09
+
+Runner 前的可靠性与隐私门禁：变量回写、历史脱敏、异步数据库、错误路径和 WebSocket 背压。
+
+- 变量契约固定：`pm.variables` 仅标签运行时；`pm.environment` 持久化到激活环境；`pm.collectionVariables` 持久化到所属集合；`pm.globals` 持久化到全局；无激活环境时降级为运行时变量并提示。
+- 支持 `pm.*.unset()` 的删除语义：脚本结果新增 removed 列表，前端合并时删除优先，不再只做覆盖。
+- 新增 `historyDetailLevel`（默认 `redacted`，可选 `metadata`）：URL 敏感参数、认证头、Cookie、JSON/urlencoded/formdata/raw 请求体与响应预览统一脱敏；metadata 仅保留方法、URL、状态、耗时和大小。
+- 数据库升级到 `user_version=3`：旧历史原地脱敏，迁移前自动生成 `pre-v3-*.db` 备份。
+- 数据库操作改为 `spawn_blocking`，避免同步 SQLite 阻塞 Tauri 异步运行时；新增 32 并发访问测试。
+- 预请求脚本可以修改请求体：统一重建最终快照，GraphQL/表单/原始 body 与测试、历史记录保持一致；非法 body 格式在发送前明确报错。
+- 错误路径统一：文件创建/写入/flush 失败、超限、取消都会清理临时文件并只发送一次 Error，不再出现 Error 后又 Done。
+- 关闭未保存标签增加“保存并关闭”；历史写入失败会提示但不影响请求结果。
+- 脚本超时改用原子中断标志；WebSocket 发送队列限制 256 条、单条消息 4 MiB，超限提示且不中断会话；UI 预览截断到 64 KiB。
+- 历史/集合中缺失 `enabled` 字段的旧数据按启用处理。
+- 测试从 47 提升到 65：Rust 41 + Web 24。
+
 ## [0.2.1] - 2026-12-08
 
 更新源切换到 GitHub Release，后续版本可直接在应用内自动更新。
