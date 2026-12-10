@@ -11,8 +11,9 @@
 | SHA-256 | `FF519231D30BA186F873A2A736F5259288BC018EF186B67703012B9A33505A4A` |
 | 签名 | `ApiLite_0.2.3_x64-setup.exe.sig`（minisign，436 bytes） |
 | 自动化测试 | Rust 55/55、Web 28/28、E2E 5/5 |
+| 安装验收 | NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion=0.2.3 |
 | 数据库 | `user_version=3`，无 schema 变更；迁移备份不自动轮转 |
-| 回滚 | 删除 v0.2.3 安装、重装 v0.2.2；数据库保持 v3，无需降级 |
+| 回滚方案 | 卸载 0.2.3 后重装 0.2.2；数据库保持 v3（v0.2.2 已支持 v3，无需降级） |
 
 - 变量 delta/tombstone：预请求 `set/unset` 与 Tests 共享同一执行作用域，`unset` 后 `get` 为 undefined；Tests 异常不落变量。
 - 环境写回：Done 携带发送时 `environmentId`；请求期间切换环境不会写错，环境被删除时降级 runtime 并提示。
