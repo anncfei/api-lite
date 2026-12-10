@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{WsConnectArgs, WsEvent};
+use crate::models::{WsConnectArgs, WsEvent, WsMessageData};
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -15,6 +15,11 @@ use tokio_util::sync::CancellationToken;
 
 const OUTBOUND_QUEUE: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INBOUND_MESSAGES: usize = 1000;
+const MAX_INBOUND_BYTES: usize = 8 * 1024 * 1024;
+const BATCH_MESSAGES: usize = 200;
+const BATCH_BYTES: usize = 256 * 1024;
+const BATCH_FLUSH: Duration = Duration::from_millis(50);
 
 struct WsConn {
     token: CancellationToken,
@@ -54,12 +59,6 @@ impl WsManager {
         let conn = map
             .get(id)
             .ok_or_else(|| AppError::msg("WebSocket 未连接"))?;
-        if data.len() > MAX_MESSAGE_BYTES {
-            return Err(AppError::msg(format!(
-                "WebSocket 单条消息不能超过 {} MiB",
-                MAX_MESSAGE_BYTES / 1024 / 1024
-            )));
-        }
         let message = match kind {
             "binary" => {
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -74,7 +73,15 @@ impl WsManager {
                 Message::Binary(Bytes::from(bytes))
             }
             "ping" => Message::Ping(Bytes::new()),
-            _ => Message::Text(data.to_string().into()),
+            _ => {
+                if data.len() > MAX_MESSAGE_BYTES {
+                    return Err(AppError::msg(format!(
+                        "WebSocket 单条消息不能超过 {} MiB",
+                        MAX_MESSAGE_BYTES / 1024 / 1024
+                    )));
+                }
+                Message::Text(data.to_string().into())
+            }
         };
         conn.sender.try_send(message).map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => {
@@ -105,6 +112,18 @@ impl WsManager {
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+fn inbound_budget_exceeded(count: usize, bytes: usize, next: usize) -> bool {
+    count >= MAX_INBOUND_MESSAGES || bytes.saturating_add(next) > MAX_INBOUND_BYTES
+}
+
+fn flush_messages(channel: &Channel<WsEvent>, pending: &mut Vec<WsMessageData>) {
+    if pending.is_empty() {
+        return;
+    }
+    let messages = std::mem::take(pending);
+    let _ = channel.send(WsEvent::Messages { messages });
 }
 
 fn request_from_args(args: &WsConnectArgs) -> AppResult<http::Request<()>> {
@@ -187,9 +206,15 @@ pub async fn connect(
     });
 
     let (mut sink, mut stream) = ws.split();
+    let mut pending: Vec<WsMessageData> = Vec::new();
+    let mut pending_bytes = 0usize;
+    let mut inbound_count = 0usize;
+    let mut inbound_bytes = 0usize;
+    let mut paused = false;
     loop {
         tokio::select! {
             _ = token.cancelled() => {
+                flush_messages(&channel, &mut pending);
                 let _ = sink.send(Message::Close(None)).await;
                 let _ = channel.send(WsEvent::Closed { code: None, reason: "已断开".to_string() });
                 break;
@@ -198,12 +223,17 @@ pub async fn connect(
                 match outbound {
                     Some(message) => {
                         if let Err(err) = sink.send(message).await {
+                            flush_messages(&channel, &mut pending);
                             let _ = channel.send(WsEvent::Error { message: format!("发送失败: {err}") });
                             break;
                         }
                     }
                     None => break,
                 }
+            }
+            _ = tokio::time::sleep(BATCH_FLUSH), if !pending.is_empty() => {
+                flush_messages(&channel, &mut pending);
+                pending_bytes = 0;
             }
             inbound = stream.next() => {
                 match inbound {
@@ -217,14 +247,37 @@ pub async fn connect(
                             });
                             continue;
                         }
+                        if paused {
+                            continue;
+                        }
                         let data = text.to_string();
-                        let _ = channel.send(WsEvent::Message {
+                        let size = data.len();
+                        if inbound_budget_exceeded(inbound_count, inbound_bytes, size) {
+                            flush_messages(&channel, &mut pending);
+                            pending_bytes = 0;
+                            paused = true;
+                            let _ = channel.send(WsEvent::Error {
+                                message: format!(
+                                    "已接收 {inbound_count} 条 / {inbound_bytes} 字节，超过入站预算（{MAX_INBOUND_MESSAGES} 条 / {} MiB）；请断开后重连恢复",
+                                    MAX_INBOUND_BYTES / 1024 / 1024
+                                ),
+                            });
+                            continue;
+                        }
+                        inbound_count += 1;
+                        inbound_bytes += size;
+                        pending_bytes += size;
+                        pending.push(WsMessageData {
                             direction: "in".to_string(),
                             kind: "text".to_string(),
-                            size: data.len(),
+                            size,
                             data,
                             at: now(),
                         });
+                        if pending.len() >= BATCH_MESSAGES || pending_bytes >= BATCH_BYTES {
+                            flush_messages(&channel, &mut pending);
+                            pending_bytes = 0;
+                        }
                     }
                     Some(Ok(Message::Binary(bytes))) => {
                         if bytes.len() > MAX_MESSAGE_BYTES {
@@ -236,14 +289,37 @@ pub async fn connect(
                             });
                             continue;
                         }
+                        if paused {
+                            continue;
+                        }
+                        let size = bytes.len();
                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        let _ = channel.send(WsEvent::Message {
+                        if inbound_budget_exceeded(inbound_count, inbound_bytes, size) {
+                            flush_messages(&channel, &mut pending);
+                            pending_bytes = 0;
+                            paused = true;
+                            let _ = channel.send(WsEvent::Error {
+                                message: format!(
+                                    "已接收 {inbound_count} 条 / {inbound_bytes} 字节，超过入站预算（{MAX_INBOUND_MESSAGES} 条 / {} MiB）；请断开后重连恢复",
+                                    MAX_INBOUND_BYTES / 1024 / 1024
+                                ),
+                            });
+                            continue;
+                        }
+                        inbound_count += 1;
+                        inbound_bytes += size;
+                        pending_bytes += size;
+                        pending.push(WsMessageData {
                             direction: "in".to_string(),
                             kind: "binary".to_string(),
-                            size: bytes.len(),
+                            size,
                             data,
                             at: now(),
                         });
+                        if pending.len() >= BATCH_MESSAGES || pending_bytes >= BATCH_BYTES {
+                            flush_messages(&channel, &mut pending);
+                            pending_bytes = 0;
+                        }
                     }
                     Some(Ok(Message::Ping(_))) => {
                         let _ = channel.send(WsEvent::Ping);
@@ -252,6 +328,7 @@ pub async fn connect(
                         let _ = channel.send(WsEvent::Pong);
                     }
                     Some(Ok(Message::Close(frame))) => {
+                        flush_messages(&channel, &mut pending);
                         let _ = channel.send(WsEvent::Closed {
                             code: frame.as_ref().map(|f| f.code.into()),
                             reason: frame
@@ -263,10 +340,12 @@ pub async fn connect(
                     }
                     Some(Ok(Message::Frame(_))) => {}
                     Some(Err(err)) => {
+                        flush_messages(&channel, &mut pending);
                         let _ = channel.send(WsEvent::Error { message: format!("WebSocket 错误: {err}") });
                         break;
                     }
                     None => {
+                        flush_messages(&channel, &mut pending);
                         let _ = channel.send(WsEvent::Closed { code: None, reason: "连接已结束".to_string() });
                         break;
                     }
@@ -274,6 +353,7 @@ pub async fn connect(
             }
         }
     }
+    flush_messages(&channel, &mut pending);
     manager.remove(&id);
     Ok(())
 }
@@ -292,6 +372,41 @@ mod tests {
             protocols: Vec::new(),
         };
         assert!(request_from_args(&args).is_err());
+    }
+
+    #[test]
+    fn inbound_budget_caps_messages_and_bytes() {
+        assert!(!inbound_budget_exceeded(0, 0, MAX_INBOUND_BYTES));
+        assert!(inbound_budget_exceeded(MAX_INBOUND_MESSAGES, 0, 1));
+        assert!(inbound_budget_exceeded(
+            MAX_INBOUND_MESSAGES - 1,
+            MAX_INBOUND_BYTES - 1,
+            2
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_binary_base64() {
+        let manager = WsManager::new();
+        let (sender, _receiver) = mpsc::channel(OUTBOUND_QUEUE);
+        manager.insert("x", CancellationToken::new(), sender);
+        let error = manager
+            .send("x", "binary", "not-base64!!")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("base64"), "{error}");
+    }
+
+    #[test]
+    fn accepts_binary_whose_base64_text_is_over_the_frame_limit() {
+        let raw = vec![0u8; MAX_MESSAGE_BYTES * 3 / 4 + 1];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&raw);
+        assert!(encoded.len() > MAX_MESSAGE_BYTES);
+        assert!(raw.len() < MAX_MESSAGE_BYTES);
+        let manager = WsManager::new();
+        let (sender, _receiver) = mpsc::channel(OUTBOUND_QUEUE);
+        manager.insert("x", CancellationToken::new(), sender);
+        manager.send("x", "binary", &encoded).unwrap();
     }
 
     #[test]

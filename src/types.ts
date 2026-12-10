@@ -187,6 +187,7 @@ export interface HttpDoneEvent {
   removedGlobals?: string[];
   warnings?: string[];
   historyError?: string | null;
+  environmentId?: string | null;
 }
 
 export interface HttpErrorEvent {
@@ -227,7 +228,7 @@ export interface WsMessage {
 }
 
 export interface WsEvent {
-  type: "connecting" | "connected" | "message" | "ping" | "pong" | "closed" | "error";
+  type: "connecting" | "connected" | "message" | "messages" | "ping" | "pong" | "closed" | "error";
   url?: string;
   protocol?: string | null;
   direction?: string;
@@ -235,6 +236,13 @@ export interface WsEvent {
   data?: string;
   size?: number;
   at?: string;
+  messages?: Array<{
+    direction: string;
+    kind: string;
+    data: string;
+    size: number;
+    at: string;
+  }>;
   code?: number | null;
   reason?: string;
   message?: string;
@@ -262,6 +270,7 @@ export interface SendArgs {
   envVars: Record<string, string>;
   collectionVars: Record<string, string>;
   globalVars: Record<string, string>;
+  environmentId?: string | null;
   requestSnapshot: RequestDoc;
   saveHistory: boolean;
   historyDetailLevel?: "redacted" | "metadata";
@@ -282,6 +291,7 @@ export interface BackupInfo {
   name: string;
   path: string;
   size: number;
+  isMigration?: boolean;
   modified?: string;
 }
 

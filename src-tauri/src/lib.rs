@@ -90,6 +90,7 @@ pub fn run() {
             commands::script_run,
             commands::backup_create,
             commands::backup_list,
+            commands::backup_delete,
             commands::backup_restore,
             commands::data_reset,
             commands::open_folder,

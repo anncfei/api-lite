@@ -323,6 +323,7 @@ export function buildSendArgs(
     envVars,
     collectionVars,
     globalVars,
+    environmentId: options.environment?.id ?? null,
     requestSnapshot: snapshot,
     saveHistory: options.saveHistory ?? true,
     historyDetailLevel:

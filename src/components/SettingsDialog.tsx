@@ -39,6 +39,7 @@ export function SettingsDialog() {
   const loadBackups = useAppStore((state) => state.loadBackups);
   const createBackup = useAppStore((state) => state.createBackup);
   const restoreBackup = useAppStore((state) => state.restoreBackup);
+  const deleteBackup = useAppStore((state) => state.deleteBackup);
   const resetData = useAppStore((state) => state.resetData);
   const [section, setSection] = useState<Section>("general");
   const [available, setAvailable] = useState<AvailableUpdate | null>(null);
@@ -203,8 +204,22 @@ export function SettingsDialog() {
                   {backups.map((backup) => (
                     <div key={backup.path} className="flex items-center gap-2 border-b border-[var(--border)]/60 px-2.5 py-1.5 last:border-0">
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-ui-xs text-[var(--text-soft)]">{backup.name}</div>
-                        <div className="text-ui-xs text-[var(--text-faint)]">{formatBytes(backup.size)} · {formatDateTime(backup.modified ?? "")}</div>
+                        <div className="flex items-center gap-1.5 truncate font-mono text-ui-xs text-[var(--text-soft)]">
+                          {backup.name}
+                          {backup.isMigration ? (
+                            <span className="rounded bg-amber-400/15 px-1 text-ui-2xs text-amber-500" title="数据库升级前自动生成，不会自动清理">
+                              迁移前
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="text-ui-xs text-[var(--text-faint)]">
+                          {formatBytes(backup.size)} · {formatDateTime(backup.modified ?? "")}
+                          {backup.isMigration &&
+                          backup.modified &&
+                          Date.now() - new Date(backup.modified).getTime() > 30 * 24 * 3600 * 1000 ? (
+                            <span className="ml-1 text-amber-500">· 已超过 30 天，可清理</span>
+                          ) : null}
+                        </div>
                       </div>
                       <button
                         className="btn h-6 px-2 text-ui-xs"
@@ -213,6 +228,15 @@ export function SettingsDialog() {
                         }}
                       >
                         恢复
+                      </button>
+                      <button
+                        className="btn h-6 px-2 text-ui-xs text-[var(--danger)]"
+                        title="永久删除"
+                        onClick={() => {
+                          if (window.confirm(`永久删除备份 ${backup.name}？`)) void deleteBackup(backup.name);
+                        }}
+                      >
+                        <Trash2 size={11} />
                       </button>
                     </div>
                   ))}

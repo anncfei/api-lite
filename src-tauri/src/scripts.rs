@@ -34,7 +34,7 @@ var __collection = {collection};
 var __globals = {globals};
 var __logs = [];
 var __tests = [];
-var __saved = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: __globals }};
+var __saved = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: {{}} }};
 var __removed = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: {{}} }};
 var __scriptError = null;
 var __respHeaders = __response && Array.isArray(__response.headers) ? __response.headers : [];
@@ -81,7 +81,8 @@ if (__request) {{
     }}
   }};
 }}
-var __lookup = function(store, initial, key) {{
+var __lookup = function(store, initial, removed, key) {{
+  if (removed[key]) return undefined;
   if (Object.prototype.hasOwnProperty.call(store, key)) return store[key];
   if (Object.prototype.hasOwnProperty.call(initial, key)) return initial[key];
   return undefined;
@@ -90,24 +91,25 @@ var pm = {{
   request: __request,
   response: __response,
   variables: {{
-    get: function(k) {{ return __lookup(__saved.variables, __vars, k); }},
+    get: function(k) {{ return __lookup(__saved.variables, __vars, __removed.variables, k); }},
     set: function(k, v) {{ __saved.variables[k] = String(v); delete __removed.variables[k]; }},
     unset: function(k) {{ delete __saved.variables[k]; __removed.variables[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   environment: {{
-    get: function(k) {{ return __lookup(__saved.environment, __env, k); }},
+    get: function(k) {{ return __lookup(__saved.environment, __env, __removed.environment, k); }},
     set: function(k, v) {{ __saved.environment[k] = String(v); delete __removed.environment[k]; }},
     unset: function(k) {{ delete __saved.environment[k]; __removed.environment[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   collectionVariables: {{
-    get: function(k) {{ return __lookup(__saved.collection, __collection, k); }},
+    get: function(k) {{ return __lookup(__saved.collection, __collection, __removed.collection, k); }},
     set: function(k, v) {{ __saved.collection[k] = String(v); delete __removed.collection[k]; }},
-    unset: function(k) {{ delete __saved.collection[k]; __removed.collection[k] = true; }}
+    unset: function(k) {{ delete __saved.collection[k]; __removed.collection[k] = true; }},
+    has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   globals: {{
-    get: function(k) {{ return __saved.globals[k]; }},
+    get: function(k) {{ return __lookup(__saved.globals, __globals, __removed.globals, k); }},
     set: function(k, v) {{ __saved.globals[k] = String(v); delete __removed.globals[k]; }},
     unset: function(k) {{ delete __saved.globals[k]; __removed.globals[k] = true; }}
   }},
@@ -269,10 +271,10 @@ pub fn execute(
         request: None,
         tests: Vec::new(),
         logs: Vec::new(),
-        variables: variables.clone(),
-        env_vars: env_vars.clone(),
-        collection_vars: collection_vars.clone(),
-        global_vars: global_vars.clone(),
+        variables: HashMap::new(),
+        env_vars: HashMap::new(),
+        collection_vars: HashMap::new(),
+        global_vars: HashMap::new(),
         removed_variables: Vec::new(),
         removed_env_vars: Vec::new(),
         removed_collection_vars: Vec::new(),
@@ -446,6 +448,51 @@ mod tests {
             .any(|key| key == "tenant"));
         assert!(outcome.env_vars.is_empty());
         assert!(outcome.global_vars.is_empty());
+    }
+
+    #[test]
+    fn unset_then_get_is_undefined() {
+        let mut env = HashMap::new();
+        env.insert("token".to_string(), "abc".to_string());
+        let mut vars = HashMap::new();
+        vars.insert("runtime".to_string(), "r".to_string());
+        let outcome = execute(
+            "test",
+            "pm.environment.unset('token'); pm.variables.unset('runtime'); pm.test('unset hides initial', function(){ pm.expect(pm.environment.get('token')).to.equal(undefined); pm.expect(pm.variables.get('runtime')).to.equal(undefined); });",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &vars,
+            &env,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.tests[0].passed, "{:?}", outcome.tests[0]);
+        assert!(outcome.removed_env_vars.iter().any(|key| key == "token"));
+        assert!(outcome.removed_variables.iter().any(|key| key == "runtime"));
+    }
+
+    #[test]
+    fn outcome_only_contains_script_delta() {
+        let mut env = HashMap::new();
+        env.insert("base".to_string(), "keep".to_string());
+        let outcome = execute(
+            "test",
+            "pm.environment.set('changed', '1');",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &HashMap::new(),
+            &env,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.env_vars.len(), 1);
+        assert_eq!(
+            outcome.env_vars.get("changed").map(String::as_str),
+            Some("1")
+        );
+        assert!(!outcome.env_vars.contains_key("base"));
     }
 
     #[test]

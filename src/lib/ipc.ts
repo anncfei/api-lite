@@ -61,6 +61,7 @@ export const backend = {
   clearHistory: () => invoke<void>("history_clear"),
   createBackup: () => invoke<BackupInfo>("backup_create"),
   listBackups: () => invoke<BackupInfo[]>("backup_list"),
+  deleteBackup: (name: string) => invoke<void>("backup_delete", { name }),
   restoreBackup: (name: string) => invoke<void>("backup_restore", { name }),
   resetData: () => invoke<void>("data_reset"),
   openFolder: (kind: "data" | "logs" | "backups" | "temp") => invoke<void>("open_folder", { kind }),

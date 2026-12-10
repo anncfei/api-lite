@@ -115,6 +115,7 @@ interface AppStore {
   backups: BackupInfo[];
   ws: WsState;
   wsMessages: WsMessage[];
+  wsDropped: number;
   init: () => Promise<void>;
   reloadAll: () => Promise<void>;
   reloadCollections: () => Promise<void>;
@@ -156,6 +157,7 @@ interface AppStore {
   loadBackups: () => Promise<void>;
   createBackup: () => Promise<void>;
   restoreBackup: (path: string) => Promise<void>;
+  deleteBackup: (name: string) => Promise<void>;
   resetData: () => Promise<void>;
   wsConnect: (args: { url: string; headers: Array<{ key: string; value: string }>; subprotocols: string[]; verifyTls: boolean; timeoutMs: number }) => Promise<void>;
   wsSend: (kind: string, data: string) => Promise<void>;
@@ -216,6 +218,28 @@ export function mergeVariables(
   return result;
 }
 
+export const WS_MAX_MESSAGES = 1000;
+export const WS_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Append inbound/outbound messages and drop the oldest to stay inside the UI budget. */
+export function appendWsMessages(
+  current: WsMessage[],
+  incoming: WsMessage[],
+  maxMessages = WS_MAX_MESSAGES,
+  maxBytes = WS_MAX_BYTES,
+): { messages: WsMessage[]; dropped: number } {
+  const messages = [...current, ...incoming];
+  let bytes = messages.reduce((total, message) => total + message.data.length, 0);
+  let dropped = 0;
+  while (messages.length > maxMessages || (bytes > maxBytes && messages.length > 0)) {
+    const removed = messages.shift();
+    if (!removed) break;
+    bytes -= removed.data.length;
+    dropped += 1;
+  }
+  return { messages, dropped };
+}
+
 export const useAppStore = create<AppStore>((set, get) => ({
   bootstrapped: false,
   collections: [],
@@ -237,6 +261,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   backups: [],
   ws: { connected: false, connecting: false, url: "", protocol: null },
   wsMessages: [],
+  wsDropped: 0,
 
   init: async () => {
     if (get().bootstrapped) return;
@@ -294,7 +319,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setImportOpen: (importOpen) => set({ importOpen }),
   setCodeOpen: (codeOpen) => set({ codeOpen }),
   setWsOpen: (wsOpen) => set({ wsOpen }),
-  clearWsMessages: () => set({ wsMessages: [] }),
+  clearWsMessages: () => set({ wsMessages: [], wsDropped: 0 }),
 
   openRequest: (id) => {
     const state = get();
@@ -608,6 +633,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  deleteBackup: async (name) => {
+    try {
+      await backend.deleteBackup(name);
+      toast.success("备份已删除");
+      await get().loadBackups();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  },
+
   resetData: async () => {
     try {
       await backend.resetData();
@@ -618,7 +653,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   wsConnect: async (args) => {
     const id = uid("ws");
-    set({ ws: { connected: false, connecting: true, url: args.url, protocol: null, sessionId: id }, wsMessages: [] });
+    set({ ws: { connected: false, connecting: true, url: args.url, protocol: null, sessionId: id }, wsMessages: [], wsDropped: 0 });
     try {
       await connectWs(
         {
@@ -647,7 +682,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
         size: new TextEncoder().encode(data).length,
         at: new Date().toISOString(),
       };
-      set({ wsMessages: [...get().wsMessages, message] });
+      const appended = appendWsMessages(get().wsMessages, [message]);
+      set({
+        wsMessages: appended.messages,
+        wsDropped: get().wsDropped + appended.dropped,
+      });
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -718,9 +757,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const mergedGlobals = mergeVariables(currentGlobals, globals, event.removedGlobals);
       const globalsChanged =
         JSON.stringify(mergedGlobals) !== JSON.stringify(currentGlobals);
-      const environment = state.environments.find(
-        (item) => item.id === String(state.settings.activeEnvId ?? ""),
-      );
+      const environmentId = event.environmentId ?? null;
+      const environment = environmentId
+        ? state.environments.find((item) => item.id === environmentId)
+        : undefined;
       const collection = state.collections.find((item) => item.id === tab.request.collectionId);
       const mergedEnvironment = environment
         ? mergeVariables(environment.variables, event.envVars, event.removedEnvVars)
@@ -746,8 +786,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
         for (const key of event.removedEnvVars ?? []) delete runtimeVars[key];
       }
       const warnings = [...(event.warnings ?? [])];
-      if (!environment && (Object.keys(event.envVars ?? {}).length || event.removedEnvVars?.length)) {
-        warnings.push("没有激活环境，环境变量修改已降级为当前标签的运行时变量");
+      const envChanges =
+        Object.keys(event.envVars ?? {}).length > 0 || (event.removedEnvVars?.length ?? 0) > 0;
+      if (!environment && envChanges) {
+        warnings.push(
+          environmentId
+            ? "发送时的环境已被删除，环境变量修改已降级为当前标签的运行时变量"
+            : "没有激活环境，环境变量修改已降级为当前标签的运行时变量",
+        );
       }
       set({
         ...(globalsChanged
@@ -839,16 +885,38 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ ws: { ...state.ws, connected: false, connecting: false, error: event.message } });
       return;
     }
-    if (event.type === "message" || event.type === "ping" || event.type === "pong") {
-      const message: WsMessage = {
+    if (event.type === "message" || event.type === "messages" || event.type === "ping" || event.type === "pong") {
+      const raw =
+        event.type === "messages"
+          ? (event.messages ?? []).map((item) => ({
+              direction: item.direction === "out" ? ("out" as const) : ("in" as const),
+              kind: (item.kind as WsMessage["kind"]) || "system",
+              data: item.data,
+              size: item.size,
+              at: item.at,
+            }))
+          : [
+              {
+                direction: event.direction === "out" ? ("out" as const) : ("in" as const),
+                kind:
+                  (event.kind as WsMessage["kind"]) ||
+                  (event.type === "ping" ? "ping" : event.type === "pong" ? "pong" : "system"),
+                data: event.data ?? event.message ?? "",
+                size: event.size ?? 0,
+                at: event.at ?? new Date().toISOString(),
+              },
+            ];
+      const incoming: WsMessage[] = raw.map((item) => ({
         id: uid("msg"),
-        direction: event.direction === "out" ? "out" : "in",
-        kind: (event.kind as WsMessage["kind"]) || (event.type === "ping" ? "ping" : event.type === "pong" ? "pong" : "system"),
-        data: event.data ?? event.message ?? "",
-        size: event.size ?? 0,
-        at: event.at ?? new Date().toISOString(),
-      };
-      set({ wsMessages: [...state.wsMessages, message] });
+        ...item,
+      }));
+      const appended = appendWsMessages(state.wsMessages, incoming);
+      if (appended.dropped > 0 || incoming.length > 0) {
+        set({
+          wsMessages: appended.messages,
+          wsDropped: state.wsDropped + appended.dropped,
+        });
+      }
     }
   },
 }));

@@ -154,6 +154,8 @@ pub struct SendArgs {
     #[serde(default)]
     pub global_vars: HashMap<String, String>,
     #[serde(default)]
+    pub environment_id: Option<String>,
+    #[serde(default)]
     pub request_snapshot: serde_json::Value,
     #[serde(default = "default_true")]
     pub save_history: bool,
@@ -206,11 +208,22 @@ pub enum HttpEvent {
         removed_global_vars: Vec<String>,
         warnings: Vec<String>,
         history_error: Option<String>,
+        environment_id: Option<String>,
     },
     Error {
         message: String,
         cancelled: bool,
     },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsMessageData {
+    pub direction: String,
+    pub kind: String,
+    pub data: String,
+    pub size: usize,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,12 +234,8 @@ pub enum WsEvent {
         url: String,
         protocol: Option<String>,
     },
-    Message {
-        direction: String,
-        kind: String,
-        data: String,
-        size: usize,
-        at: String,
+    Messages {
+        messages: Vec<WsMessageData>,
     },
     Ping,
     Pong,

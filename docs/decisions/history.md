@@ -1,7 +1,7 @@
 # ADR-0002：历史记录隐私分级与旧数据迁移
 
-- 状态：已接受（v0.2.2）
-- 日期：2026-12-09
+- 状态：已接受（v0.2.3 修订）
+- 日期：2026-12-09（v0.2.2）；2026-12-10（v0.2.3）
 
 ## 背景
 
@@ -26,12 +26,23 @@ v0.2.3 计划支持历史重放，因此不能简单删除 history；需要在�
 
 ```
 authorization, proxy-authorization, cookie, set-cookie,
-x-api-key, api-key, x-auth-token, x-csrf-token, x-xsrf-token
+x-api-key, api-key, x-auth-token, x-csrf-token, x-xsrf-token,
+x-access-token, x-client-secret
 ```
+
+### 代理与脚本
+
+- `settings.proxy` 若是带 userinfo 的 URL，按 URL 规则清空 userinfo。
+- `settings.proxyPassword`、`settings.proxyUsername` 按敏感键打码。
+- 历史不保存 `request.scripts` 源码（脚本可能包含硬编码 token）；只保留 `scripts.enabled` 与脚本长度，或整体省略。
+
+### 测试结果
+
+- 历史中的 `tests` 只保留 `{name, passed}`；`error` 文本丢弃或写 `[REDACTED]`，避免断言消息回显 Authorization/Cookie。
 
 ### URL
 
-保留 scheme/host/path，只对 query 中敏感参数的值打码。敏感参数名匹配：
+保留 scheme/host/path，**清空 userinfo**（`https://user:pass@host` 中的用户名/密码不能进入历史）；只对 query 中敏感参数的值打码。敏感参数名匹配：
 
 ```
 password, passwd, pwd, secret, client_secret, token, access_token,
@@ -62,10 +73,20 @@ refresh_token, id_token, api_key, apikey, key, session, signature, sign
 - 迁移前统一备份为 `backups/pre-v3-*.db`；备份失败则拒绝迁移。
 - 不可解析的历史行替换为最小安全结构，并记录日志。
 - 迁移不删除历史记录；`metadata` 只影响新记录，旧记录已按 redacted 处理。
-- 升级提示：升级前备份可能仍含旧凭据，确认迁移后应删除或妥善保管。
+
+### v0.2.3：迁移备份保留策略
+
+迁移备份包含迁移前的旧数据，可能仍有明文凭据，**不能当作普通备份自动轮转**：
+
+- `pre-v3-*` 永不自动删除；普通 `apilite-*` 备份仍按数量轮转。
+- 设置页标识“迁移前备份”，并显示“包含旧版本数据，仅用于回滚”的提示。
+- 只有用户显式点击“清理迁移备份”并二次确认后才删除；不设置静默定时清理。
+- 超过 30 天只提示“建议复核”，不自动删。
+- 恢复迁移备份仍允许；恢复后重新走 v3 迁移。
 
 ## 影响
 
 - 旧历史打开后敏感值显示为 `[REDACTED]`，部分请求不能直接重放；这是有意的安全取舍。
 - `db.rs:history_add`、备份、导出共用 `redact.rs`，避免多处规则漂移。
 - 需要 v2→v3 迁移测试，断言 `Authorization`、`Cookie`、API key、URL token、JSON body secret 不出现在新库中。
+- 需要“完整 history 行序列化后无明文”的回归，覆盖 URL userinfo、proxy、scripts、tests error。

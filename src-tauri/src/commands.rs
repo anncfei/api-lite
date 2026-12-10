@@ -277,6 +277,12 @@ pub fn backup_list(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub fn backup_delete(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let dir = state.paths.backups_dir.clone();
+    Db::delete_backup(&dir, &name).map_err(err_string)
+}
+
+#[tauri::command]
 pub async fn backup_restore(name: String, state: State<'_, AppState>) -> Result<(), String> {
     let path = state.paths.backup_file(&name).map_err(err_string)?;
     let db = state.db.clone();
