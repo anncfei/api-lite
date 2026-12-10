@@ -18,6 +18,7 @@ export function WsPanel() {
   const setOpen = useAppStore((state) => state.setWsOpen);
   const ws = useAppStore((state) => state.ws);
   const messages = useAppStore((state) => state.wsMessages);
+  const dropped = useAppStore((state) => state.wsDropped);
   const wsConnect = useAppStore((state) => state.wsConnect);
   const wsSend = useAppStore((state) => state.wsSend);
   const wsClose = useAppStore((state) => state.wsClose);
@@ -75,6 +76,11 @@ export function WsPanel() {
           <label className="flex cursor-pointer items-center gap-1">
             <input type="checkbox" className="h-3.5 w-3.5 accent-[var(--accent)]" checked={verifyTls} onChange={(event) => setVerifyTls(event.target.checked)} /> 校验 TLS
           </label>
+          {dropped > 0 ? (
+            <span className="text-amber-400" title="为控制内存，已丢弃最早的消息">
+              已丢弃 {dropped} 条
+            </span>
+          ) : null}
           <button className="ml-auto flex items-center gap-1 hover:text-[var(--text-soft)]" onClick={clearMessages}>
             <Eraser size={11} /> 清空
           </button>

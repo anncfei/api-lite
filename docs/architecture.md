@@ -25,7 +25,7 @@
 
 - Tauri 主进程持有 `AppState`（`DataPaths`、`Db`、`HttpManager`、`WsManager`、版本）。
 - HTTP 请求在 Tokio 异步任务中执行，`CancellationToken` 支持取消；响应块通过 Channel 推给前端。
-- WebSocket 每条连接一个 Tokio 任务；事件通过 Channel 推送。
+- WebSocket 每条连接一个 Tokio 任务；出站队列 256 条，入站每连接 1000 条 / 8 MiB，超限暂停并提示重连；入站事件按 200 条 / 256 KiB / 50 ms 批量推送。
 - QuickJS 脚本运行在 `tauri::async_runtime::spawn_blocking` 中，因为 `rquickjs::Runtime` 不是 `Send`；每次执行新建 Runtime/Context，禁止 `require`/网络，1.5 秒中断 + 64 MB 内存上限。
 - SQLite 连接包在 `Arc<Mutex<Connection>>` 中；WAL 模式，退出时 checkpoint，更新前 `VACUUM INTO` 备份；命令层通过 `Db::blocking` 把同步操作放到 `spawn_blocking`，避免阻塞异步运行时。
 
@@ -122,8 +122,8 @@ settings(key, value_json)
 
 ## 测试
 
-- Rust：`cargo test`，41 个单测覆盖 HTTP/WS/QuickJS/DPAPI/存储迁移/脱敏/路径白名单。
-- 前端：Vitest 24 个单测覆盖 request 构建、store 变量合并、cURL、变量、代码生成。
+- Rust：`cargo test`，55 个单测覆盖 HTTP/WS 入站预算/QuickJS/DPAPI/存储迁移/脱敏/路径白名单。
+- 前端：Vitest 28 个单测覆盖 request 构建、store 变量/WS ring、cURL、变量、代码生成。
 - E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 服务，验证请求/响应/WS 帧/环境变量持久化。
 - 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
 - CI：`.github/workflows/ci.yml` 在 windows-latest 执行 typecheck、前端测试、构建、fmt、clippy -D warnings、Rust 测试。

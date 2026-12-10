@@ -1,7 +1,25 @@
-# v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
-日期：2026-12-09
+日期：2026-12-10
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.3
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.3_x64-setup.exe`（6,527,371 bytes，6.22 MiB） |
+| SHA-256 | `FF519231D30BA186F873A2A736F5259288BC018EF186B67703012B9A33505A4A` |
+| 签名 | `ApiLite_0.2.3_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 55/55、Web 28/28、E2E 5/5 |
+| 安装验收 | NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion=0.2.3 |
+| 数据库 | `user_version=3`，无 schema 变更；迁移备份不自动轮转 |
+| 回滚方案 | 卸载 0.2.3 后重装 0.2.2；数据库保持 v3（v0.2.2 已支持 v3，无需降级） |
+
+- 变量 delta/tombstone：预请求 `set/unset` 与 Tests 共享同一执行作用域，`unset` 后 `get` 为 undefined；Tests 异常不落变量。
+- 环境写回：Done 携带发送时 `environmentId`；请求期间切换环境不会写错，环境被删除时降级 runtime 并提示。
+- 历史脱敏：URL userinfo、代理凭据、`x-access-token`/`x-client-secret`、脚本源码与测试错误文本均不落库。
+- WebSocket：入站 1000 条 / 8 MiB 限量、200 条 / 256 KiB / 50 ms 批量；二进制先解码后校验 4 MiB。
+- 备份：`pre-v3-*.db` 标记迁移前且不可自动清理；常规备份仅轮转 `apilite-*.db`。
 
 ## v0.2.2
 

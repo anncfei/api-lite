@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Proxy};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +21,42 @@ use tokio_util::sync::CancellationToken;
 const DISPLAY_LIMIT: usize = 10 * 1024 * 1024;
 const HARD_LIMIT: u64 = 300 * 1024 * 1024;
 const CLIENT_CACHE_SIZE: usize = 8;
+
+/// Accumulates script variable changes as deltas + tombstones. Script outcomes
+/// are never full snapshots, so merging (not replacing) is required.
+#[derive(Default, Clone, Debug)]
+struct VarDelta {
+    set: HashMap<String, String>,
+    removed: HashSet<String>,
+}
+
+impl VarDelta {
+    fn merge(&mut self, set: &HashMap<String, String>, removed: &[String]) {
+        for key in removed {
+            self.set.remove(key);
+            self.removed.insert(key.clone());
+        }
+        for (key, value) in set {
+            self.removed.remove(key);
+            self.set.insert(key.clone(), value.clone());
+        }
+    }
+
+    fn apply_to(&self, target: &mut HashMap<String, String>) {
+        for key in &self.removed {
+            target.remove(key);
+        }
+        for (key, value) in &self.set {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+
+    fn removed_vec(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.removed.iter().cloned().collect();
+        keys.sort();
+        keys
+    }
+}
 
 struct ClientCache {
     clients: HashMap<String, Client>,
@@ -439,6 +475,28 @@ async fn build_body(body: &BodySpec, headers: &mut HeaderMap) -> AppResult<Optio
     }
 }
 
+fn apply_scripted_variables(
+    outcome: &ScriptOutcome,
+    variables: &mut VarDelta,
+    env: &mut VarDelta,
+    collection: &mut VarDelta,
+    globals: &mut VarDelta,
+    args: &mut SendArgs,
+) -> bool {
+    if outcome.error.is_some() {
+        return false;
+    }
+    variables.merge(&outcome.variables, &outcome.removed_variables);
+    env.merge(&outcome.env_vars, &outcome.removed_env_vars);
+    collection.merge(&outcome.collection_vars, &outcome.removed_collection_vars);
+    globals.merge(&outcome.global_vars, &outcome.removed_global_vars);
+    variables.apply_to(&mut args.variables);
+    env.apply_to(&mut args.env_vars);
+    collection.apply_to(&mut args.collection_vars);
+    globals.apply_to(&mut args.global_vars);
+    true
+}
+
 fn apply_script_request(args: &mut SendArgs, outcome: &ScriptOutcome) -> AppResult<()> {
     if outcome.error.is_some() {
         return Ok(());
@@ -539,10 +597,10 @@ pub async fn execute(
 ) -> AppResult<()> {
     let started = Instant::now();
     let temp_path = paths.temp_path(&args.id);
-    let mut removed_variables = Vec::new();
-    let mut removed_env_vars = Vec::new();
-    let mut removed_collection_vars = Vec::new();
-    let mut removed_global_vars = Vec::new();
+    let mut variables_delta = VarDelta::default();
+    let mut env_delta = VarDelta::default();
+    let mut collection_delta = VarDelta::default();
+    let mut global_delta = VarDelta::default();
     let mut warnings: Vec<String> = Vec::new();
     if tokio::fs::metadata(&temp_path).await.is_ok() {
         let _ = tokio::fs::remove_file(&temp_path).await;
@@ -574,14 +632,14 @@ pub async fn execute(
                 });
                 return Ok(());
             }
-            args.variables = outcome.variables.clone();
-            args.env_vars = outcome.env_vars.clone();
-            args.collection_vars = outcome.collection_vars.clone();
-            args.global_vars = outcome.global_vars.clone();
-            removed_variables = outcome.removed_variables.clone();
-            removed_env_vars = outcome.removed_env_vars.clone();
-            removed_collection_vars = outcome.removed_collection_vars.clone();
-            removed_global_vars = outcome.removed_global_vars.clone();
+            apply_scripted_variables(
+                &outcome,
+                &mut variables_delta,
+                &mut env_delta,
+                &mut collection_delta,
+                &mut global_delta,
+                &mut args,
+            );
             warnings.extend(outcome.warnings.clone());
         }
     }
@@ -766,23 +824,24 @@ pub async fn execute(
                 &args.collection_vars,
                 &args.global_vars,
             );
-            tests = outcome.tests;
+            tests = outcome.tests.clone();
             if let Some(err) = outcome.error.as_ref() {
                 tests.push(TestResult {
                     name: "脚本执行".to_string(),
                     passed: false,
                     error: Some(err.clone()),
                 });
+                warnings.push("测试脚本执行失败，脚本变量修改未保存".to_string());
+            } else if apply_scripted_variables(
+                &outcome,
+                &mut variables_delta,
+                &mut env_delta,
+                &mut collection_delta,
+                &mut global_delta,
+                &mut args,
+            ) {
+                warnings.extend(outcome.warnings);
             }
-            args.variables = outcome.variables;
-            args.env_vars = outcome.env_vars;
-            args.collection_vars = outcome.collection_vars;
-            args.global_vars = outcome.global_vars;
-            removed_variables = outcome.removed_variables;
-            removed_env_vars = outcome.removed_env_vars;
-            removed_collection_vars = outcome.removed_collection_vars;
-            removed_global_vars = outcome.removed_global_vars;
-            warnings.extend(outcome.warnings);
         }
     }
 
@@ -836,16 +895,17 @@ pub async fn execute(
         temp_path: done_temp_path,
         history_id,
         tests,
-        variables: args.variables,
-        env_vars: args.env_vars,
-        collection_vars: args.collection_vars,
-        global_vars: args.global_vars,
-        removed_variables,
-        removed_env_vars,
-        removed_collection_vars,
-        removed_global_vars,
+        variables: variables_delta.set.clone(),
+        env_vars: env_delta.set.clone(),
+        collection_vars: collection_delta.set.clone(),
+        global_vars: global_delta.set.clone(),
+        removed_variables: variables_delta.removed_vec(),
+        removed_env_vars: env_delta.removed_vec(),
+        removed_collection_vars: collection_delta.removed_vec(),
+        removed_global_vars: global_delta.removed_vec(),
         warnings,
         history_error,
+        environment_id: args.environment_id,
     });
     Ok(())
 }
@@ -966,6 +1026,85 @@ mod tests {
             warnings: Vec::new(),
             error: None,
         }
+    }
+
+    #[test]
+    fn send_args_round_trip_environment_id() {
+        let args: SendArgs = serde_json::from_value(serde_json::json!({
+            "id": "x",
+            "method": "GET",
+            "url": "https://example.com",
+            "environmentId": "env-1"
+        }))
+        .unwrap();
+        assert_eq!(args.environment_id.as_deref(), Some("env-1"));
+        let missing: SendArgs = serde_json::from_value(serde_json::json!({
+            "id": "x",
+            "method": "GET",
+            "url": "https://example.com"
+        }))
+        .unwrap();
+        assert!(missing.environment_id.is_none());
+    }
+
+    #[test]
+    fn var_delta_merges_into_execution_scope_without_losing_baseline() {
+        let mut scope = HashMap::from([
+            ("base".to_string(), "keep".to_string()),
+            ("token".to_string(), "old".to_string()),
+        ]);
+        let mut variables = VarDelta::default();
+        variables.merge(
+            &HashMap::from([("token".to_string(), "new".to_string())]),
+            &[],
+        );
+        variables.apply_to(&mut scope);
+        assert_eq!(scope.get("base").map(String::as_str), Some("keep"));
+        assert_eq!(scope.get("token").map(String::as_str), Some("new"));
+    }
+
+    #[test]
+    fn var_delta_removed_wins_and_survives_later_sets() {
+        let mut delta = VarDelta::default();
+        delta.merge(&HashMap::new(), &["gone".to_string()]);
+        delta.merge(
+            &HashMap::from([("gone".to_string(), "back".to_string())]),
+            &[],
+        );
+        assert!(delta.removed.is_empty());
+        assert_eq!(delta.set.get("gone").map(String::as_str), Some("back"));
+
+        delta.merge(&HashMap::new(), &["gone".to_string()]);
+        assert!(delta.set.is_empty());
+        assert!(delta.removed.contains("gone"));
+    }
+
+    #[test]
+    fn failed_script_outcome_never_applies_variable_side_effects() {
+        let mut args = script_args();
+        let mut variables = VarDelta::default();
+        let mut env = VarDelta::default();
+        let mut collection = VarDelta::default();
+        let mut globals = VarDelta::default();
+        let mut outcome = script_outcome(serde_json::json!({}));
+        outcome.error = Some("boom".to_string());
+        outcome
+            .variables
+            .insert("runtime".to_string(), "1".to_string());
+        outcome.env_vars.insert("env".to_string(), "1".to_string());
+        outcome.removed_global_vars = vec!["tenant".to_string()];
+        assert!(!apply_scripted_variables(
+            &outcome,
+            &mut variables,
+            &mut env,
+            &mut collection,
+            &mut globals,
+            &mut args,
+        ));
+        assert!(variables.set.is_empty() && env.set.is_empty());
+        assert!(globals.removed.is_empty());
+        assert!(!args.variables.contains_key("runtime"));
+        assert!(!args.env_vars.contains_key("env"));
     }
 
     #[test]

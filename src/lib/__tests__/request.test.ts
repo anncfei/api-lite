@@ -128,6 +128,11 @@ describe("buildSendArgs", () => {
     expect(result.url).toContain("legacy=2");
   });
 
+  it("records the environment that seeded the request", () => {
+    expect(buildSendArgs(makeRequest(), { environment }).environmentId).toBe("e1");
+    expect(buildSendArgs(makeRequest()).environmentId).toBeNull();
+  });
+
   it("uses redacted history by default and metadata when configured", () => {
     const redacted = buildSendArgs(makeRequest());
     expect(redacted.historyDetailLevel).toBe("redacted");

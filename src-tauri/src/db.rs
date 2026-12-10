@@ -640,10 +640,12 @@ impl Db {
                 continue;
             }
             let meta = entry.metadata()?;
+            let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
             items.push(json!({
-                "name": path.file_name().and_then(|v| v.to_str()).unwrap_or(""),
+                "name": name,
                 "path": path.to_string_lossy(),
                 "size": meta.len(),
+                "isMigration": name.starts_with("pre-v3-"),
                 "modified": meta.modified().ok().map(|t| {
                     chrono::DateTime::<Utc>::from(t).to_rfc3339()
                 }),
@@ -666,11 +668,34 @@ impl Db {
         Ok(())
     }
 
+    /// Delete one backup by file name. Migration backups are only removed when
+    /// the user explicitly asks for it (this function is that explicit path).
+    pub fn delete_backup(dir: &Path, name: &str) -> AppResult<()> {
+        let candidate = Path::new(name);
+        if candidate.file_name().and_then(|v| v.to_str()) != Some(name)
+            || candidate.extension().and_then(|v| v.to_str()) != Some("db")
+        {
+            return Err(AppError::msg("无效的备份文件名"));
+        }
+        let path = dir.join(candidate);
+        if !path.exists() {
+            return Err(AppError::msg("备份文件不存在"));
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
     fn prune_backups(dir: &Path, keep: usize) -> AppResult<()> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|v| v.to_str()) == Some("db"))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|v| v.to_str())
+                    .map(|name| name.starts_with("apilite-"))
+                    .unwrap_or(false)
+                    && p.extension().and_then(|v| v.to_str()) == Some("db")
+            })
             .collect();
         files.sort();
         while files.len() > keep {
@@ -757,6 +782,43 @@ mod tests {
         let list = Db::list_backups(&paths.backups_dir).unwrap();
         assert_eq!(list.len(), 1);
         drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn prune_keeps_migration_backups() {
+        let (db, paths, base) = temp_db("prune");
+        drop(db);
+        std::fs::create_dir_all(&paths.backups_dir).unwrap();
+        for index in 0..10 {
+            std::fs::write(
+                paths
+                    .backups_dir
+                    .join(format!("apilite-2026010{index}-000000.db")),
+                b"x",
+            )
+            .unwrap();
+        }
+        std::fs::write(paths.backups_dir.join("pre-v3-20260101-000000.db"), b"x").unwrap();
+        Db::prune_backups(&paths.backups_dir, 8).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&paths.backups_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(names.iter().any(|name| name.starts_with("pre-v3-")));
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.starts_with("apilite-"))
+                .count(),
+            8
+        );
+        let list = Db::list_backups(&paths.backups_dir).unwrap();
+        assert!(list.iter().any(|item| item["isMigration"] == true));
+        Db::delete_backup(&paths.backups_dir, "pre-v3-20260101-000000.db").unwrap();
+        assert!(!paths.backups_dir.join("pre-v3-20260101-000000.db").exists());
+        assert!(Db::delete_backup(&paths.backups_dir, "../escape.db").is_err());
         let _ = std::fs::remove_dir_all(base);
     }
 

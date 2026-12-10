@@ -1,10 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { mergeVariables } from "../../store";
-import type { KeyValue } from "../../types";
+import { appendWsMessages, mergeVariables } from "../../store";
+import type { KeyValue, WsMessage } from "../../types";
+
+function wsMessage(index: number, data = "x"): WsMessage {
+  return {
+    id: `m${index}`,
+    direction: "in",
+    kind: "text",
+    data,
+    size: data.length,
+    at: "2026-01-01T00:00:00.000Z",
+  };
+}
 
 function row(key: string, value: string, enabled = true): KeyValue {
   return { id: key, key, value, enabled, description: "" };
 }
+
+describe("appendWsMessages", () => {
+  it("keeps the newest messages within the count budget", () => {
+    const result = appendWsMessages([wsMessage(1), wsMessage(2)], [wsMessage(3)], 2);
+    expect(result.messages.map((item) => item.id)).toEqual(["m2", "m3"]);
+    expect(result.dropped).toBe(1);
+  });
+
+  it("drops oldest messages when the byte budget is exceeded", () => {
+    const result = appendWsMessages([wsMessage(1, "aaaa"), wsMessage(2, "bbbb")], [wsMessage(3, "cccc")], 10, 8);
+    expect(result.messages.map((item) => item.id)).toEqual(["m2", "m3"]);
+    expect(result.dropped).toBe(1);
+  });
+
+  it("can drop everything when a single message is over budget", () => {
+    const result = appendWsMessages([], [wsMessage(1, "0123456789")], 10, 4);
+    expect(result.messages).toEqual([]);
+    expect(result.dropped).toBe(1);
+  });
+});
 
 describe("mergeVariables", () => {
   it("updates existing rows and appends new ones", () => {

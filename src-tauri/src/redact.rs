@@ -9,6 +9,8 @@ const SENSITIVE_HEADERS: &[&str] = &[
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "x-access-token",
+    "x-client-secret",
     "x-csrf-token",
     "x-xsrf-token",
 ];
@@ -38,6 +40,9 @@ pub fn is_sensitive_key(key: &str) -> bool {
             | "session"
             | "signature"
             | "sign"
+            | "proxyusername"
+            | "proxypassword"
+            | "credential"
     )
 }
 
@@ -86,17 +91,26 @@ fn redact_headers(headers: &mut Value) {
     }
 }
 
-/// Redact sensitive query parameters while preserving the URL shape.
+/// Redact URL credentials and sensitive query parameters while preserving shape.
 pub fn redact_url(raw: &str) -> String {
     let Ok(mut url) = url::Url::parse(raw) else {
         return raw.to_string();
     };
+    let had_userinfo = !url.username().is_empty() || url.password().is_some();
+    if had_userinfo {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+    }
     let pairs: Vec<(String, String)> = url
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     if !pairs.iter().any(|(key, _)| is_sensitive_key(key)) {
-        return raw.to_string();
+        return if had_userinfo {
+            url.to_string()
+        } else {
+            raw.to_string()
+        };
     }
     {
         let mut query = url.query_pairs_mut();
@@ -202,12 +216,22 @@ fn redact_request(request: &mut Value) {
     if let Some(auth) = request.get_mut("auth") {
         redact_auth(auth);
     }
+    if let Some(settings) = request.get_mut("settings") {
+        for key in ["proxyUsername", "proxyPassword"] {
+            if settings.get(key).is_some() {
+                settings[key] = redacted();
+            }
+        }
+        if let Some(proxy) = settings.get("proxy").and_then(Value::as_str) {
+            settings["proxy"] = json!(redact_url(proxy));
+        }
+    }
     if let Some(body) = request.get_mut("body") {
         redact_body(body);
     }
-    // Keep the request shape but drop fields that have no safe representation.
-    for key in ["cookies", "cookieJar"] {
-        if let Some(object) = request.as_object_mut() {
+    // Scripts can contain credentials baked into code, so history never stores them.
+    if let Some(object) = request.as_object_mut() {
+        for key in ["cookies", "cookieJar", "scripts"] {
             object.remove(key);
         }
     }
@@ -252,6 +276,17 @@ fn metadata_request(request: &Value) -> Value {
     })
 }
 
+fn sanitize_tests(value: &mut Value) {
+    let Some(items) = value.as_array_mut() else {
+        return;
+    };
+    for item in items {
+        let name = item.get("name").cloned().unwrap_or_else(|| json!("测试"));
+        let passed = item.get("passed").cloned().unwrap_or(json!(false));
+        *item = json!({ "name": name, "passed": passed });
+    }
+}
+
 /// Redact one history row according to the user's detail level.
 ///
 /// Unknown levels fall back to `redacted`, never to full detail.
@@ -260,6 +295,9 @@ pub fn redact_history(entry: &mut Value, detail_level: &str) {
     if let Some(url) = entry.get("url").and_then(Value::as_str) {
         let redacted_url = redact_url(url);
         entry["url"] = json!(redacted_url);
+    }
+    if let Some(tests) = entry.get_mut("tests") {
+        sanitize_tests(tests);
     }
     if level == "metadata" {
         let request = entry.get("request").cloned().unwrap_or(Value::Null);
@@ -320,6 +358,87 @@ mod tests {
             serde_json::from_str(response["bodyPreview"].as_str().unwrap()).unwrap();
         assert_eq!(parsed["access_token"], "[REDACTED]");
         assert_eq!(parsed["ok"], true);
+    }
+
+    #[test]
+    fn strips_url_userinfo_and_extended_headers() {
+        assert_eq!(
+            redact_url("https://alice:p@ss@example.com/api?q=1"),
+            "https://example.com/api?q=1"
+        );
+        assert_eq!(
+            redact_url("https://alice:p@ss@example.com/api?token=x&q=1"),
+            "https://example.com/api?token=%5BREDACTED%5D&q=1"
+        );
+        let mut request = json!({
+            "headers": [
+                {"key": "X-Access-Token", "value": "a"},
+                {"key": "X-Client-Secret", "value": "b"},
+                {"key": "Accept", "value": "application/json"}
+            ],
+            "settings": {
+                "proxy": "http://proxy-user:proxy-pass@127.0.0.1:8080",
+                "proxyUsername": "proxy-user",
+                "proxyPassword": "proxy-pass"
+            },
+            "scripts": {"enabled": true, "preRequest": "pm.environment.set('x','secret')", "tests": ""}
+        });
+        redact_request(&mut request);
+        assert_eq!(request["headers"][0]["value"], "[REDACTED]");
+        assert_eq!(request["headers"][1]["value"], "[REDACTED]");
+        assert_eq!(request["headers"][2]["value"], "application/json");
+        assert_eq!(request["settings"]["proxyUsername"], "[REDACTED]");
+        assert_eq!(request["settings"]["proxyPassword"], "[REDACTED]");
+        assert!(!request["settings"]["proxy"]
+            .as_str()
+            .unwrap()
+            .contains("proxy-pass"));
+        assert!(request.get("scripts").is_none());
+    }
+
+    #[test]
+    fn history_tests_keep_only_name_and_result() {
+        let mut entry = json!({
+            "url": "https://example.com",
+            "tests": [
+                {"name": "ok", "passed": true, "error": null},
+                {"name": "bad", "passed": false, "error": "expected secret-token"}
+            ]
+        });
+        redact_history(&mut entry, "redacted");
+        assert_eq!(entry["tests"][0]["name"], "ok");
+        assert_eq!(entry["tests"][1]["passed"], false);
+        assert!(entry.to_string().find("secret-token").is_none());
+    }
+
+    #[test]
+    fn metadata_still_sanitizes_test_errors() {
+        let mut entry = json!({
+            "url": "https://alice:secret@example.com/x",
+            "request": {"method": "GET", "url": "https://alice:secret@example.com/x"},
+            "tests": [{"name": "bad", "passed": false, "error": "token=secret"}]
+        });
+        redact_history(&mut entry, "metadata");
+        let text = entry.to_string();
+        assert!(!text.contains("alice"), "{text}");
+        assert!(!text.contains("token=secret"), "{text}");
+        assert_eq!(entry["tests"][0]["name"], "bad");
+        assert_eq!(entry["tests"][0]["passed"], false);
+    }
+
+    #[test]
+    fn leaves_non_sensitive_urls_and_headers_unchanged() {
+        assert_eq!(
+            redact_url("https://example.com/path?q=hello&page=2"),
+            "https://example.com/path?q=hello&page=2"
+        );
+        let mut request = json!({
+            "url": "https://example.com/path",
+            "headers": [{"key": "Accept", "value": "application/json"}]
+        });
+        redact_request(&mut request);
+        assert_eq!(request["url"], "https://example.com/path");
+        assert_eq!(request["headers"][0]["value"], "application/json");
     }
 
     #[test]
