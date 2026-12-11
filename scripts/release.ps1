@@ -65,7 +65,14 @@ if (Test-Path $ChangeLog) {
   }
 }
 
-$Hash = (Get-FileHash $Installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+$Stream = [IO.File]::OpenRead($Installer.FullName)
+try {
+  $Sha = [Security.Cryptography.SHA256]::Create()
+  $Hash = ([BitConverter]::ToString($Sha.ComputeHash($Stream))).Replace("-", "").ToLowerInvariant()
+} finally {
+  $Stream.Dispose()
+  if ($Sha) { $Sha.Dispose() }
+}
 $Entry = [ordered]@{
   version   = $Version
   notes     = $Notes

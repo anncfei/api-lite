@@ -221,6 +221,14 @@ export function mergeVariables(
 export const WS_MAX_MESSAGES = 1000;
 export const WS_MAX_BYTES = 8 * 1024 * 1024;
 
+/** Bytes charged against the WS UI budget. Text is UTF-8; binary keeps base64 as the safer upper bound. */
+export function wsMessageBytes(message: Pick<WsMessage, "kind" | "data" | "size">): number {
+  if (message.kind === "binary") {
+    return Math.max(message.size ?? 0, message.data.length);
+  }
+  return new TextEncoder().encode(message.data).length;
+}
+
 /** Append inbound/outbound messages and drop the oldest to stay inside the UI budget. */
 export function appendWsMessages(
   current: WsMessage[],
@@ -229,12 +237,12 @@ export function appendWsMessages(
   maxBytes = WS_MAX_BYTES,
 ): { messages: WsMessage[]; dropped: number } {
   const messages = [...current, ...incoming];
-  let bytes = messages.reduce((total, message) => total + message.data.length, 0);
+  let bytes = messages.reduce((total, message) => total + wsMessageBytes(message), 0);
   let dropped = 0;
   while (messages.length > maxMessages || (bytes > maxBytes && messages.length > 0)) {
     const removed = messages.shift();
     if (!removed) break;
-    bytes -= removed.data.length;
+    bytes -= wsMessageBytes(removed);
     dropped += 1;
   }
   return { messages, dropped };
@@ -762,8 +770,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ? state.environments.find((item) => item.id === environmentId)
         : undefined;
       const collection = state.collections.find((item) => item.id === tab.request.collectionId);
+      const envVars = event.envVars ?? {};
+      const removedEnvVars = event.removedEnvVars ?? [];
+      const collectionVars = event.collectionVars ?? {};
+      const removedCollectionVars = event.removedCollectionVars ?? [];
       const mergedEnvironment = environment
-        ? mergeVariables(environment.variables, event.envVars, event.removedEnvVars)
+        ? mergeVariables(environment.variables, envVars, removedEnvVars)
         : environment;
       const environmentChanged = Boolean(
         environment &&
@@ -771,10 +783,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
           JSON.stringify(mergedEnvironment) !== JSON.stringify(environment.variables),
       );
       const mergedCollection = collection
-        ? mergeVariables(collection.variables, event.collectionVars, event.removedCollectionVars)
+        ? mergeVariables(collection.variables, collectionVars, removedCollectionVars)
         : undefined;
       const collectionChanged = Boolean(
-        collection && JSON.stringify(mergedCollection) !== JSON.stringify(collection.variables),
+        collection && mergedCollection && JSON.stringify(mergedCollection) !== JSON.stringify(collection.variables),
       );
       const runtimeVars = {
         ...tab.runtimeVars,
@@ -782,12 +794,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
       for (const key of event.removedVariables ?? []) delete runtimeVars[key];
       if (!environment) {
-        Object.assign(runtimeVars, event.envVars ?? {});
-        for (const key of event.removedEnvVars ?? []) delete runtimeVars[key];
+        Object.assign(runtimeVars, envVars);
+        for (const key of removedEnvVars) delete runtimeVars[key];
       }
       const warnings = [...(event.warnings ?? [])];
-      const envChanges =
-        Object.keys(event.envVars ?? {}).length > 0 || (event.removedEnvVars?.length ?? 0) > 0;
+      const envChanges = Object.keys(envVars).length > 0 || removedEnvVars.length > 0;
       if (!environment && envChanges) {
         warnings.push(
           environmentId
@@ -798,6 +809,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({
         ...(globalsChanged
           ? { settings: { ...state.settings, globalVariables: mergedGlobals } }
+          : {}),
+        ...(environmentChanged && mergedEnvironment
+          ? {
+              environments: state.environments.map((item) =>
+                item.id === environment?.id ? { ...item, variables: mergedEnvironment } : item,
+              ),
+            }
+          : {}),
+        ...(collectionChanged && mergedCollection
+          ? {
+              collections: state.collections.map((item) =>
+                item.id === collection?.id ? { ...item, variables: mergedCollection } : item,
+              ),
+            }
           : {}),
         tabs: updateTab(state.tabs, tabId, (current) => ({
           ...current,
@@ -821,24 +846,42 @@ export const useAppStore = create<AppStore>((set, get) => ({
         })),
       });
       if (globalsChanged) {
-        void backend.setSetting("globalVariables", mergedGlobals).catch((error) => {
-          toast.warning(`全局变量保存失败：${errorMessage(error)}`);
-        });
-      }
-      if (environment && environmentChanged && mergedEnvironment) {
         void backend
-          .saveEnvironment({ ...environment, variables: mergedEnvironment })
-          .then(() => get().reloadEnvironments())
+          .applyVariables("global", null, globals, event.removedGlobals ?? [])
+          .then((found) => {
+            if (!found) void get().reloadSettings();
+          })
           .catch((error) => {
-            toast.warning(`环境变量保存失败：${errorMessage(error)}`);
+            toast.warning(`全局变量保存失败：${errorMessage(error)}`);
+            void get().reloadSettings();
           });
       }
-      if (collection && collectionChanged && mergedCollection) {
+      if (environment && environmentChanged) {
         void backend
-          .saveCollection({ ...collection, variables: mergedCollection })
-          .then(() => get().reloadCollections())
+          .applyVariables("environment", environment.id, envVars, removedEnvVars)
+          .then((found) => {
+            if (!found) {
+              toast.warning("发送时的环境已被删除，环境变量修改未保存");
+              void get().reloadEnvironments();
+            }
+          })
+          .catch((error) => {
+            toast.warning(`环境变量保存失败：${errorMessage(error)}`);
+            void get().reloadEnvironments();
+          });
+      }
+      if (collection && collectionChanged) {
+        void backend
+          .applyVariables("collection", collection.id, collectionVars, removedCollectionVars)
+          .then((found) => {
+            if (!found) {
+              toast.warning("请求所属集合已被删除，集合变量修改未保存");
+              void get().reloadCollections();
+            }
+          })
           .catch((error) => {
             toast.warning(`集合变量保存失败：${errorMessage(error)}`);
+            void get().reloadCollections();
           });
       }
       if (warnings.length) toast.warning(warnings.join("；"));

@@ -75,6 +75,7 @@ pub fn run() {
             commands::environments_list,
             commands::environment_save,
             commands::environment_delete,
+            commands::variables_apply,
             commands::settings_get,
             commands::settings_set,
             commands::history_list,

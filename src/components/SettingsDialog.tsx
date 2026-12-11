@@ -192,6 +192,9 @@ export function SettingsDialog() {
               </Group>
 
               <Group title="备份">
+                <p className="mb-2 px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
+                  普通备份会按数量自动轮转；“迁移前备份”是数据库升级前的完整副本，可能包含脱敏前的历史与凭据，仅用于回滚，不会自动删除。
+                </p>
                 <div className="mb-2 flex items-center gap-2">
                   <button className="btn btn-outline h-7" onClick={() => void createBackup()}>
                     <Database size={12} /> 立即备份
@@ -233,7 +236,17 @@ export function SettingsDialog() {
                         className="btn h-6 px-2 text-ui-xs text-[var(--danger)]"
                         title="永久删除"
                         onClick={() => {
-                          if (window.confirm(`永久删除备份 ${backup.name}？`)) void deleteBackup(backup.name);
+                          const message = backup.isMigration
+                            ? `永久删除迁移前备份 ${backup.name}？它是升级前的完整数据库副本，可能包含脱敏前的历史与凭据，删除后无法恢复。`
+                            : `永久删除备份 ${backup.name}？此操作不可撤销。`;
+                          if (!window.confirm(message)) return;
+                          if (
+                            backup.isMigration &&
+                            !window.confirm("再次确认：这是唯一的旧库回滚副本，确定永久删除？")
+                          ) {
+                            return;
+                          }
+                          void deleteBackup(backup.name);
                         }}
                       >
                         <Trash2 size={11} />

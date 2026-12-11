@@ -23,31 +23,35 @@ fn normalized_key(key: &str) -> String {
 }
 
 /// Keys that are redacted anywhere in a JSON object.
+///
+/// Matching is intentionally suffix-based so vendor aliases such as
+/// `X-Amz-Signature`, `apiToken`, or `clientSecret` cannot slip through.
+const SENSITIVE_SUFFIXES: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "signature",
+    "apikey",
+    "accesskey",
+    "secretkey",
+    "privatekey",
+    "credential",
+    "subscriptionkey",
+    "sessionid",
+];
+
 pub fn is_sensitive_key(key: &str) -> bool {
-    matches!(
-        normalized_key(key).as_str(),
-        "password"
-            | "passwd"
-            | "pwd"
-            | "secret"
-            | "clientsecret"
-            | "token"
-            | "accesstoken"
-            | "refreshtoken"
-            | "idtoken"
-            | "apikey"
-            | "key"
-            | "session"
-            | "signature"
-            | "sign"
-            | "proxyusername"
-            | "proxypassword"
-            | "credential"
-    )
+    let normalized = normalized_key(key);
+    matches!(normalized.as_str(), "key" | "session" | "sign" | "sas")
+        || SENSITIVE_SUFFIXES
+            .iter()
+            .any(|suffix| normalized.ends_with(suffix))
 }
 
 fn is_sensitive_header(key: &str) -> bool {
-    SENSITIVE_HEADERS.contains(&key.to_ascii_lowercase().as_str())
+    SENSITIVE_HEADERS.contains(&key.to_ascii_lowercase().as_str()) || is_sensitive_key(key)
 }
 
 fn redacted() -> Value {
@@ -280,10 +284,12 @@ fn sanitize_tests(value: &mut Value) {
     let Some(items) = value.as_array_mut() else {
         return;
     };
-    for item in items {
-        let name = item.get("name").cloned().unwrap_or_else(|| json!("测试"));
+    for (index, item) in items.iter_mut().enumerate() {
         let passed = item.get("passed").cloned().unwrap_or(json!(false));
-        *item = json!({ "name": name, "passed": passed });
+        // Dynamic test names often embed secrets (`"token=" + value`). Keep
+        // only a stable ordinal so a serialized history row can be proven
+        // free of user data.
+        *item = json!({ "name": format!("测试 {}", index + 1), "passed": passed });
     }
 }
 
@@ -397,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn history_tests_keep_only_name_and_result() {
+    fn history_tests_keep_only_ordinal_and_result() {
         let mut entry = json!({
             "url": "https://example.com",
             "tests": [
@@ -406,7 +412,8 @@ mod tests {
             ]
         });
         redact_history(&mut entry, "redacted");
-        assert_eq!(entry["tests"][0]["name"], "ok");
+        assert_eq!(entry["tests"][0]["name"], "测试 1");
+        assert_eq!(entry["tests"][1]["name"], "测试 2");
         assert_eq!(entry["tests"][1]["passed"], false);
         assert!(entry.to_string().find("secret-token").is_none());
     }
@@ -422,8 +429,76 @@ mod tests {
         let text = entry.to_string();
         assert!(!text.contains("alice"), "{text}");
         assert!(!text.contains("token=secret"), "{text}");
-        assert_eq!(entry["tests"][0]["name"], "bad");
+        assert_eq!(entry["tests"][0]["name"], "测试 1");
         assert_eq!(entry["tests"][0]["passed"], false);
+    }
+
+    #[test]
+    fn redacts_vendor_aliases_and_keeps_non_secrets() {
+        let sentinels = [
+            "SIG_AWS_QUERY",
+            "SIG_AWS_HEADER",
+            "SIG_GOOG_HEADER",
+            "SIG_JSON_TOKEN",
+            "SIG_JSON_AUTH",
+            "SIG_JSON_CLIENT",
+            "SIG_PROXY",
+            "SIG_RESPONSE",
+            "SIG_TEST_NAME",
+        ];
+        let mut entry = json!({
+            "url": "https://example.com/x?X-Amz-Signature=SIG_AWS_QUERY&X-Amz-Date=20261211T000000Z",
+            "request": {
+                "url": "https://example.com/x?X-Amz-Credential=SIG_AWS_QUERY",
+                "headers": [
+                    {"key": "X-Amz-Security-Token", "value": "SIG_AWS_HEADER"},
+                    {"key": "X-Goog-Signature", "value": "SIG_GOOG_HEADER"},
+                    {"key": "X-Amz-Date", "value": "20261211T000000Z"},
+                    {"key": "X-Amz-Content-Sha256", "value": "ABC123"}
+                ],
+                "body": {
+                    "mode": "json",
+                    "content": "{\"apiToken\":\"SIG_JSON_TOKEN\",\"auth_token\":\"SIG_JSON_AUTH\",\"clientSecret\":\"SIG_JSON_CLIENT\",\"tokenCount\":3,\"keep\":true}"
+                },
+                "settings": {"proxy": "http://user:SIG_PROXY@127.0.0.1:8080"}
+            },
+            "response": {"bodyPreview": "{\"accessToken\":\"SIG_RESPONSE\",\"ok\":true}"},
+            "tests": [{"name": "token=SIG_TEST_NAME", "passed": false, "error": "SIG_TEST_NAME"}]
+        });
+        redact_history(&mut entry, "redacted");
+        let text = entry.to_string();
+        for sentinel in sentinels {
+            assert!(!text.contains(sentinel), "{sentinel} leaked: {text}");
+        }
+        assert!(text.contains("20261211T000000Z"), "{text}");
+        assert!(text.contains("ABC123"), "{text}");
+        assert!(text.contains("tokenCount"), "{text}");
+        assert_eq!(entry["tests"][0]["name"], "测试 1");
+    }
+
+    #[test]
+    fn metadata_redacts_vendor_aliases_and_dynamic_names() {
+        let mut entry = json!({
+            "url": "https://example.com/x?X-Amz-Signature=SIG_META_QUERY&X-Amz-Security-Token=SIG_META_TOKEN",
+            "request": {
+                "name": "req",
+                "method": "GET",
+                "url": "https://example.com/x?X-Amz-Signature=SIG_META_QUERY",
+                "body": {"mode": "json", "content": "{\"apiToken\":\"SIG_META_BODY\"}"}
+            },
+            "tests": [{"name": "SIG_META_TEST", "passed": true}]
+        });
+        redact_history(&mut entry, "metadata");
+        let text = entry.to_string();
+        for sentinel in [
+            "SIG_META_QUERY",
+            "SIG_META_TOKEN",
+            "SIG_META_BODY",
+            "SIG_META_TEST",
+        ] {
+            assert!(!text.contains(sentinel), "{sentinel} leaked: {text}");
+        }
+        assert_eq!(entry["tests"][0]["name"], "测试 1");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::scripts;
 use crate::state::AppState;
 use crate::ws;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -100,6 +101,22 @@ pub async fn environment_save(data: Value, state: State<'_, AppState>) -> Result
 pub async fn environment_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
     let db = state.db.clone();
     db.blocking(move |db| db.environment_delete(&id))
+        .await
+        .map_err(err_string)
+}
+
+/// Merge a script delta into an environment, collection, or the global scope.
+/// Returns `false` when the target no longer exists.
+#[tauri::command]
+pub async fn variables_apply(
+    scope: String,
+    id: Option<String>,
+    set: HashMap<String, String>,
+    removed: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.variables_apply(&scope, id.as_deref(), &set, &removed))
         .await
         .map_err(err_string)
 }

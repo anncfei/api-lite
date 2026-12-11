@@ -2,8 +2,9 @@ use crate::crypto;
 use crate::error::{AppError, AppResult};
 use crate::paths::DataPaths;
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -19,6 +20,13 @@ fn now() -> String {
 
 fn new_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn for_each_secret_var(
@@ -63,6 +71,71 @@ fn decrypt_environment(data: &mut Value) -> AppResult<()> {
         }
         Ok(())
     })
+}
+
+fn apply_variable_delta_to_array(
+    items: &mut Vec<Value>,
+    set: &HashMap<String, String>,
+    removed: &[String],
+) -> bool {
+    let removed_keys: HashSet<&str> = removed.iter().map(String::as_str).collect();
+    let mut changed = false;
+    if !removed_keys.is_empty() {
+        let before = items.len();
+        items.retain(|item| {
+            item.get("key")
+                .and_then(Value::as_str)
+                .map(|key| !removed_keys.contains(key))
+                .unwrap_or(true)
+        });
+        changed |= items.len() != before;
+    }
+    for (key, value) in set {
+        if removed_keys.contains(key.as_str()) {
+            continue;
+        }
+        if let Some(item) = items
+            .iter_mut()
+            .find(|item| item.get("key").and_then(Value::as_str) == Some(key.as_str()))
+        {
+            if item.get("value").and_then(Value::as_str) != Some(value.as_str()) {
+                item["value"] = json!(value);
+                changed = true;
+            }
+            if item.get("enabled").and_then(Value::as_bool) != Some(true) {
+                item["enabled"] = json!(true);
+                changed = true;
+            }
+            continue;
+        }
+        items.push(json!({
+            "id": new_id(),
+            "key": key,
+            "value": value,
+            "enabled": true,
+            "secret": false
+        }));
+        changed = true;
+    }
+    changed
+}
+
+fn apply_variable_delta(
+    data: &mut Value,
+    set: &HashMap<String, String>,
+    removed: &[String],
+) -> bool {
+    if !data.is_object() {
+        *data = json!({});
+    }
+    if data.get("variables").and_then(Value::as_array).is_none() {
+        data["variables"] = json!([]);
+    }
+    let items = data
+        .get_mut("variables")
+        .and_then(Value::as_array_mut)
+        .expect("variables array was just initialized");
+    apply_variable_delta_to_array(items, set, removed)
 }
 
 impl Db {
@@ -517,6 +590,111 @@ impl Db {
         Ok(())
     }
 
+    /// Apply a script variable delta atomically against the persisted scope.
+    ///
+    /// The whole read-merge-encrypt-write sequence runs under the database
+    /// mutex, so two concurrent requests cannot overwrite each other's keys.
+    pub fn variables_apply(
+        &self,
+        scope: &str,
+        id: Option<&str>,
+        set: &HashMap<String, String>,
+        removed: &[String],
+    ) -> AppResult<bool> {
+        match scope {
+            "environment" => {
+                let id = id.ok_or_else(|| AppError::msg("缺少环境 id"))?;
+                let mut conn = self.lock()?;
+                let tx = conn.transaction()?;
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT data FROM environments WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(raw) = raw else {
+                    return Ok(false);
+                };
+                let mut data: Value = serde_json::from_str(&raw)?;
+                decrypt_environment(&mut data)?;
+                if !apply_variable_delta(&mut data, set, removed) {
+                    return Ok(true);
+                }
+                data["updatedAt"] = json!(now());
+                let mut stored = data;
+                encrypt_environment(&mut stored)?;
+                tx.execute(
+                    "UPDATE environments SET data = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![serde_json::to_string(&stored)?, now(), id],
+                )?;
+                tx.commit()?;
+                Ok(true)
+            }
+            "collection" => {
+                let id = id.ok_or_else(|| AppError::msg("缺少集合 id"))?;
+                let mut conn = self.lock()?;
+                let tx = conn.transaction()?;
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT data FROM collections WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(raw) = raw else {
+                    return Ok(false);
+                };
+                let mut data: Value = serde_json::from_str(&raw)?;
+                decrypt_environment(&mut data)?;
+                if !apply_variable_delta(&mut data, set, removed) {
+                    return Ok(true);
+                }
+                data["updatedAt"] = json!(now());
+                let mut stored = data;
+                encrypt_environment(&mut stored)?;
+                tx.execute(
+                    "UPDATE collections SET data = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![serde_json::to_string(&stored)?, now(), id],
+                )?;
+                tx.commit()?;
+                Ok(true)
+            }
+            "global" => {
+                let mut conn = self.lock()?;
+                let tx = conn.transaction()?;
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT value FROM settings WHERE key = 'globalVariables'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let mut data = match raw {
+                    Some(raw) => serde_json::from_str::<Value>(&raw)?,
+                    None => json!([]),
+                };
+                if !data.is_array() {
+                    data = json!([]);
+                }
+                let items = data
+                    .as_array_mut()
+                    .expect("global variables array was just initialized");
+                if !apply_variable_delta_to_array(items, set, removed) {
+                    return Ok(true);
+                }
+                tx.execute(
+                    "INSERT INTO settings(key, value) VALUES('globalVariables', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![serde_json::to_string(&data)?],
+                )?;
+                tx.commit()?;
+                Ok(true)
+            }
+            _ => Err(AppError::msg(format!("未知的变量作用域: {scope}"))),
+        }
+    }
+
     pub fn settings_get(&self) -> AppResult<Value> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
@@ -582,9 +760,9 @@ impl Db {
         let mut out = Vec::new();
         match query.map(str::trim).filter(|q| !q.is_empty()) {
             Some(q) => {
-                let pattern = format!("%{}%", q);
+                let pattern = format!("%{}%", escape_like(q));
                 let mut stmt = conn.prepare(
-                    "SELECT data FROM history WHERE data LIKE ?1 ORDER BY created_at DESC LIMIT ?2 OFFSET ?3",
+                    "SELECT data FROM history WHERE data LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC LIMIT ?2 OFFSET ?3",
                 )?;
                 let rows = stmt.query_map(params![pattern, limit, offset], |row| {
                     row.get::<_, String>(0)
@@ -719,6 +897,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
 
     fn temp_db(tag: &str) -> (Db, DataPaths, PathBuf) {
         let base = std::env::temp_dir().join(format!("apilite-db-{tag}-{}", std::process::id()));
@@ -956,6 +1135,131 @@ mod tests {
             task.await.unwrap().unwrap();
         }
         assert_eq!(db.history_list(100, 0, None).unwrap().len(), 32);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn concurrent_environment_deltas_keep_both_keys() {
+        let (db, _paths, base) = temp_db("env-vars-concurrent");
+        let saved = db
+            .environment_save(json!({"name": "并发环境", "variables": []}))
+            .unwrap();
+        let id = saved["id"].as_str().unwrap().to_string();
+        let barrier = Arc::new(Barrier::new(3));
+        let mut handles = Vec::new();
+        for (key, value) in [("alpha", "1"), ("beta", "2")] {
+            let db = db.clone();
+            let id = id.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut set = HashMap::new();
+                set.insert(key.to_string(), value.to_string());
+                barrier.wait();
+                db.variables_apply("environment", Some(&id), &set, &[])
+                    .unwrap();
+            }));
+        }
+        barrier.wait();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let environments = db.environments_list().unwrap();
+        let environment = environments.iter().find(|item| item["id"] == id).unwrap();
+        let variables = environment["variables"].as_array().unwrap();
+        let keys: Vec<&str> = variables
+            .iter()
+            .filter_map(|item| item["key"].as_str())
+            .collect();
+        assert!(keys.contains(&"alpha"), "{keys:?}");
+        assert!(keys.contains(&"beta"), "{keys:?}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn collection_and_global_deltas_preserve_secret_flags() {
+        let (db, _paths, base) = temp_db("vars-scopes");
+        let collection = db
+            .collection_save(json!({
+                "name": "集合",
+                "variables": [{"id": "v1", "key": "token", "value": "old", "secret": true, "enabled": true}]
+            }))
+            .unwrap();
+        let collection_id = collection["id"].as_str().unwrap().to_string();
+        let mut set = HashMap::new();
+        set.insert("token".to_string(), "new".to_string());
+        set.insert("added".to_string(), "x".to_string());
+        db.variables_apply(
+            "collection",
+            Some(&collection_id),
+            &set,
+            &["removed".to_string()],
+        )
+        .unwrap();
+        let collections = db.collections_list().unwrap();
+        let item = collections
+            .iter()
+            .find(|item| item["id"] == collection_id)
+            .unwrap();
+        let variables = item["variables"].as_array().unwrap();
+        let token = variables
+            .iter()
+            .find(|item| item["key"] == "token")
+            .unwrap();
+        assert_eq!(token["value"], "new");
+        assert_eq!(token["secret"], true);
+        assert!(variables.iter().any(|item| item["key"] == "added"));
+
+        db.variables_apply(
+            "global",
+            None,
+            &HashMap::from([("globalKey".to_string(), "globalValue".to_string())]),
+            &[],
+        )
+        .unwrap();
+        let settings = db.settings_get().unwrap();
+        let globals = settings["globalVariables"].as_array().unwrap();
+        assert!(globals.iter().any(|item| item["key"] == "globalKey"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn missing_scope_returns_false() {
+        let (db, _paths, base) = temp_db("vars-missing");
+        let mut set = HashMap::new();
+        set.insert("a".to_string(), "1".to_string());
+        assert!(!db
+            .variables_apply("environment", Some("missing"), &set, &[])
+            .unwrap());
+        assert!(!db
+            .variables_apply("collection", Some("missing"), &set, &[])
+            .unwrap());
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn history_search_treats_like_wildcards_literally() {
+        let (db, _paths, base) = temp_db("history-like");
+        for url in [
+            "https://example.com/100%",
+            "https://example.com/100x",
+            "https://example.com/100_",
+            "https://example.com/back\\slash",
+        ] {
+            db.history_add(json!({"method": "GET", "url": url}), "redacted")
+                .unwrap();
+        }
+        let percent = db.history_list(20, 0, Some("100%")).unwrap();
+        assert_eq!(percent.len(), 1);
+        assert_eq!(percent[0]["url"], "https://example.com/100%");
+        let underscore = db.history_list(20, 0, Some("100_")).unwrap();
+        assert_eq!(underscore.len(), 1);
+        assert_eq!(underscore[0]["url"], "https://example.com/100_");
+        let backslash = db.history_list(20, 0, Some("back\\slash")).unwrap();
+        assert!(backslash.len() <= 1);
         drop(db);
         let _ = std::fs::remove_dir_all(base);
     }
