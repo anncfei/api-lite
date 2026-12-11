@@ -82,14 +82,15 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.2.3](https://github.com/anncfei/api-lite/releases/tag/v0.2.3)（`ApiLite_0.2.3_x64-setup.exe`，6.22 MiB）
+- 安装包：[GitHub Releases · v0.2.4](https://github.com/anncfei/api-lite/releases/tag/v0.2.4)（`ApiLite_0.2.4_x64-setup.exe`，6.25 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`FF519231D30BA186F873A2A736F5259288BC018EF186B67703012B9A33505A4A`
-- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3 单元/E2E 回归（见验证文档）。
+- SHA-256：`6019B8523A672836F10A3B41D2C3F4F3DD5B809EC2F6B9454192C039EAED9A0B`
+- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3 单元/E2E 回归；0.2.4 单元/E2E 回归与安装验收（见验证文档）。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 - 0.2.2 重点：变量读写/删除按作用域持久化，历史默认脱敏并支持仅元数据，SQLite 访问异步化，错误路径单终态，预请求脚本可重建请求体，WebSocket 增加队列/消息上限；测试增至 65 个。
 - 0.2.3 重点：脚本变量增量合并与 unset 语义、按发送时环境写回、错误脚本不落变量、历史脱敏补齐 URL/代理/脚本字段、迁移备份永不自动删除、WebSocket 入站 1000 条 / 8 MiB 限额与批量下发；测试增至 83 个。
+- 0.2.4 重点：变量写回改为后端原子 delta 合并，历史脱敏补齐厂商别名，迁移前备份逐条二次确认删除，WebSocket 库层 4 MiB 限制与 1009 终态，前端按 UTF-8 实际字节计预算，搜索通配符转义；测试增至 97 个。
 
 ## 更新发布
 

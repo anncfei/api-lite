@@ -13,6 +13,7 @@ import type {
   ScriptOutcome,
   SendArgs,
   SettingsMap,
+  VariableScope,
   WsConnectArgs,
   WsEvent,
 } from "../types";
@@ -52,6 +53,12 @@ export const backend = {
   listEnvironments: () => invoke<Environment[]>("environments_list"),
   saveEnvironment: (environment: Environment) => invoke<Environment>("environment_save", { data: environment }),
   deleteEnvironment: (id: string) => invoke<void>("environment_delete", { id }),
+  applyVariables: (
+    scope: VariableScope,
+    id: string | null,
+    set: Record<string, string>,
+    removed: string[],
+  ) => invoke<boolean>("variables_apply", { scope, id, set, removed }),
   getSettings: () => invoke<SettingsMap>("settings_get"),
   setSetting: (key: string, value: unknown) =>
     invoke<SettingsMap>("settings_set", { patch: { [key]: value } }),

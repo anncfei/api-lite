@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendWsMessages, mergeVariables } from "../../store";
+import { appendWsMessages, mergeVariables, wsMessageBytes } from "../../store";
 import type { KeyValue, WsMessage } from "../../types";
 
 function wsMessage(index: number, data = "x"): WsMessage {
@@ -32,6 +32,25 @@ describe("appendWsMessages", () => {
 
   it("can drop everything when a single message is over budget", () => {
     const result = appendWsMessages([], [wsMessage(1, "0123456789")], 10, 4);
+    expect(result.messages).toEqual([]);
+    expect(result.dropped).toBe(1);
+  });
+
+  it("charges UTF-8 bytes for Chinese and emoji", () => {
+    expect(wsMessageBytes(wsMessage(1, "中文"))).toBe(6);
+    expect(wsMessageBytes(wsMessage(2, "😀"))).toBe(4);
+    const result = appendWsMessages([], [wsMessage(1, "中文"), wsMessage(2, "😀")], 10, 10);
+    expect(result.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+    expect(result.dropped).toBe(0);
+    const over = appendWsMessages(result.messages, [wsMessage(3, "x")], 10, 10);
+    expect(over.messages.map((item) => item.id)).toEqual(["m2", "m3"]);
+    expect(over.dropped).toBe(1);
+  });
+
+  it("uses base64 length as the binary budget upper bound", () => {
+    const binary: WsMessage = { ...wsMessage(1, "AAAA"), kind: "binary", size: 3 };
+    expect(wsMessageBytes(binary)).toBe(4);
+    const result = appendWsMessages([], [binary], 10, 3);
     expect(result.messages).toEqual([]);
     expect(result.dropped).toBe(1);
   });

@@ -25,9 +25,10 @@
 
 - Tauri 主进程持有 `AppState`（`DataPaths`、`Db`、`HttpManager`、`WsManager`、版本）。
 - HTTP 请求在 Tokio 异步任务中执行，`CancellationToken` 支持取消；响应块通过 Channel 推给前端。
-- WebSocket 每条连接一个 Tokio 任务；出站队列 256 条，入站每连接 1000 条 / 8 MiB，超限暂停并提示重连；入站事件按 200 条 / 256 KiB / 50 ms 批量推送。
+- WebSocket 每条连接一个 Tokio 任务；出站队列 256 条；库层 `max_frame_size`/`max_message_size` 4 MiB，入站每连接 1000 条 / 8 MiB，超限以 `1009` 关闭；入站事件按 200 条 / 256 KiB / 50 ms 批量推送。
 - QuickJS 脚本运行在 `tauri::async_runtime::spawn_blocking` 中，因为 `rquickjs::Runtime` 不是 `Send`；每次执行新建 Runtime/Context，禁止 `require`/网络，1.5 秒中断 + 64 MB 内存上限。
 - SQLite 连接包在 `Arc<Mutex<Connection>>` 中；WAL 模式，退出时 checkpoint，更新前 `VACUUM INTO` 备份；命令层通过 `Db::blocking` 把同步操作放到 `spawn_blocking`，避免阻塞异步运行时。
+- 脚本变量持久化走 `variables_apply`：后端在同一数据库锁/事务内合并本次 delta，前端只发送 set/removed，避免并发请求用全量数组互相覆盖；Done 的应用顺序为 runtime 删除 → runtime 设置 → 环境删除 → 环境设置 → 集合 → 全局。
 
 ## 前端结构
 

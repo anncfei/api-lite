@@ -10,7 +10,9 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 
 const OUTBOUND_QUEUE: usize = 256;
@@ -20,6 +22,15 @@ const MAX_INBOUND_BYTES: usize = 8 * 1024 * 1024;
 const BATCH_MESSAGES: usize = 200;
 const BATCH_BYTES: usize = 256 * 1024;
 const BATCH_FLUSH: Duration = Duration::from_millis(50);
+
+fn web_socket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(64 * 1024)
+        .write_buffer_size(64 * 1024)
+        .max_write_buffer_size(8 * 1024 * 1024)
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+}
 
 struct WsConn {
     token: CancellationToken,
@@ -175,7 +186,7 @@ pub async fn connect(
 
     let connect_result = tokio::time::timeout(
         Duration::from_secs(20),
-        tokio_tungstenite::connect_async(request),
+        tokio_tungstenite::connect_async_with_config(request, Some(web_socket_config()), false),
     )
     .await;
     let (ws, response) = match connect_result {
@@ -210,7 +221,6 @@ pub async fn connect(
     let mut pending_bytes = 0usize;
     let mut inbound_count = 0usize;
     let mut inbound_bytes = 0usize;
-    let mut paused = false;
     loop {
         tokio::select! {
             _ = token.cancelled() => {
@@ -247,22 +257,28 @@ pub async fn connect(
                             });
                             continue;
                         }
-                        if paused {
-                            continue;
-                        }
                         let data = text.to_string();
                         let size = data.len();
                         if inbound_budget_exceeded(inbound_count, inbound_bytes, size) {
                             flush_messages(&channel, &mut pending);
-                            pending_bytes = 0;
-                            paused = true;
+                            let reason = format!(
+                                "入站预算超限（{MAX_INBOUND_MESSAGES} 条 / {} MiB），连接已关闭",
+                                MAX_INBOUND_BYTES / 1024 / 1024
+                            );
+                            let _ = sink
+                                .send(Message::Close(Some(CloseFrame {
+                                    code: CloseCode::Size,
+                                    reason: reason.clone().into(),
+                                })))
+                                .await;
                             let _ = channel.send(WsEvent::Error {
-                                message: format!(
-                                    "已接收 {inbound_count} 条 / {inbound_bytes} 字节，超过入站预算（{MAX_INBOUND_MESSAGES} 条 / {} MiB）；请断开后重连恢复",
-                                    MAX_INBOUND_BYTES / 1024 / 1024
-                                ),
+                                message: reason.clone(),
                             });
-                            continue;
+                            let _ = channel.send(WsEvent::Closed {
+                                code: Some(1009),
+                                reason,
+                            });
+                            break;
                         }
                         inbound_count += 1;
                         inbound_bytes += size;
@@ -289,22 +305,28 @@ pub async fn connect(
                             });
                             continue;
                         }
-                        if paused {
-                            continue;
-                        }
                         let size = bytes.len();
                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
                         if inbound_budget_exceeded(inbound_count, inbound_bytes, size) {
                             flush_messages(&channel, &mut pending);
-                            pending_bytes = 0;
-                            paused = true;
+                            let reason = format!(
+                                "入站预算超限（{MAX_INBOUND_MESSAGES} 条 / {} MiB），连接已关闭",
+                                MAX_INBOUND_BYTES / 1024 / 1024
+                            );
+                            let _ = sink
+                                .send(Message::Close(Some(CloseFrame {
+                                    code: CloseCode::Size,
+                                    reason: reason.clone().into(),
+                                })))
+                                .await;
                             let _ = channel.send(WsEvent::Error {
-                                message: format!(
-                                    "已接收 {inbound_count} 条 / {inbound_bytes} 字节，超过入站预算（{MAX_INBOUND_MESSAGES} 条 / {} MiB）；请断开后重连恢复",
-                                    MAX_INBOUND_BYTES / 1024 / 1024
-                                ),
+                                message: reason.clone(),
                             });
-                            continue;
+                            let _ = channel.send(WsEvent::Closed {
+                                code: Some(1009),
+                                reason,
+                            });
+                            break;
                         }
                         inbound_count += 1;
                         inbound_bytes += size;
@@ -341,7 +363,25 @@ pub async fn connect(
                     Some(Ok(Message::Frame(_))) => {}
                     Some(Err(err)) => {
                         flush_messages(&channel, &mut pending);
-                        let _ = channel.send(WsEvent::Error { message: format!("WebSocket 错误: {err}") });
+                        let (message, terminal) = match &err {
+                            WsError::Capacity(reason) => (
+                                format!(
+                                    "WebSocket 消息超过 {} MiB 上限，连接已关闭: {reason}",
+                                    MAX_MESSAGE_BYTES / 1024 / 1024
+                                ),
+                                true,
+                            ),
+                            other => (format!("WebSocket 错误: {other}"), false),
+                        };
+                        let _ = channel.send(WsEvent::Error {
+                            message: message.clone(),
+                        });
+                        if terminal {
+                            let _ = channel.send(WsEvent::Closed {
+                                code: Some(1009),
+                                reason: message,
+                            });
+                        }
                         break;
                     }
                     None => {
@@ -383,6 +423,14 @@ mod tests {
             MAX_INBOUND_BYTES - 1,
             2
         ));
+    }
+
+    #[test]
+    fn websocket_config_enforces_four_mib_messages() {
+        let config = web_socket_config();
+        assert_eq!(config.max_message_size, Some(MAX_MESSAGE_BYTES));
+        assert_eq!(config.max_frame_size, Some(MAX_MESSAGE_BYTES));
+        assert_eq!(config.max_write_buffer_size, 8 * 1024 * 1024);
     }
 
     #[test]

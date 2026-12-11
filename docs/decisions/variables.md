@@ -65,6 +65,22 @@ runtime > environment > collection > globals
 
 Runner 在 v0.3 必须使用 runtime 作用域承载迭代数据，禁止走 environment/collection 持久化路径。
 
+### v0.2.4：原子应用 delta
+
+v0.2.3 仍由前端把本地合并后的**全量变量数组**通过 `environment_save` / `collection_save` / `settings_set` 写回。并发请求完成时，“读旧快照 → 合并 → 全量写”会互相覆盖对方新增的键。
+
+v0.2.4 增加后端命令：
+
+```text
+variables_apply(scope, id, set: Record<string,string>, removed: string[]) -> bool
+```
+
+- `scope` 为 `environment` / `collection` / `global`；`id` 对 global 为 `null`。
+- 读、解密、合并、加密、写回在同一个数据库锁/事务内完成，不同请求的 delta 不会互相覆盖。
+- 合并规则与前端一致：removal 优先；已有变量保留 `id`/`secret`/`description`，仅更新值与 `enabled=true`；新变量补 `id`、`enabled=true`、`secret=false`。
+- 返回 `false` 表示目标已被删除；前端提示并把环境变更降级到当前标签的 runtime，不写入其他环境/集合。
+- 前端仍在本地即时合并，避免等待 IPC；持久化只发送本次 delta，不再全量 upsert。
+
 ## 影响
 
 - 脚本的副作用从“基本不落地”变成“有明确作用域和时机”，用户可预期。

@@ -109,6 +109,8 @@ export interface Environment {
   updatedAt?: string;
 }
 
+export type VariableScope = "environment" | "collection" | "global";
+
 export interface HistoryEntry {
   id: string;
   name: string;
