@@ -1,7 +1,27 @@
-# v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
-日期：2026-12-10
+日期：2026-12-11
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.4
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.4_x64-setup.exe`（6,548,724 bytes，6.25 MiB） |
+| SHA-256 | `6019B8523A672836F10A3B41D2C3F4F3DD5B809EC2F6B9454192C039EAED9A0B` |
+| 签名 | `ApiLite_0.2.4_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 62/62、Web 30/30、E2E 5/5（总 97） |
+| 安装验收 | NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion/FileVersion=0.2.4，22,551,040 bytes |
+| 数据库 | `user_version=3`，无 schema 变更 |
+| 回滚方案 | 卸载 0.2.4 后重装 0.2.3；数据库保持 v3 |
+
+- 变量并发：后端 `variables_apply` 在同一锁/事务内合并 delta；单元测试两个线程写同一环境的不同键，两个键都保留。
+- 变量作用域：secret 标记在更新值后保留；global 新增键可写入；目标环境/集合已删除时返回 `false`，前端降级到 runtime 并提示。
+- 历史脱敏：`apiToken`/`auth_token`/`clientSecret`/`X-Amz-Security-Token` 等厂商别名不落库；保留 `X-Amz-Date`、`tokenCount` 等非敏感值；测试名称固定为“测试 N”。
+- 迁移备份：删除按钮二次确认；普通备份轮转不删除 `pre-v3-*`。
+- WebSocket：tokio-tungstenite 库层 `max_frame_size`/`max_message_size`=4 MiB；入站超 1000 条/8 MiB 以 `1009` 关闭；库层 `Capacity` 同样映射为 `1009` 终态。
+- 前端预算：中文/emoji 按 UTF-8 字节计，二进制取 `max(size, base64长度)`。
+- 搜索：`100%`/`100_` 按字面量匹配，不再当通配符。
 
 ## v0.2.3
 
@@ -67,12 +87,12 @@
 | 测试 | 结果 |
 | --- | --- |
 | `npm run typecheck` | 通过 |
-| `npm run test:web` | 18/18 通过（request 8、variables 4、curl 3、codegen 3） |
-| `npm run test:rust` | 29/29 通过（HTTP 5、WS 1、脚本 7、DPAPI 3、存储 5、路径 6、迁移/备份） |
+| `npm run test:web` | 30/30 通过（request 11、variables 4、curl 3、codegen 3、store 9） |
+| `npm run test:rust` | 62/62 通过（HTTP、WebSocket、脚本、DPAPI、存储/搜索、路径、迁移/备份） |
 | `cargo fmt --check` | 通过 |
-| `cargo clippy --all-targets -- -D warnings` | 通过 |
-| `npm run build:web` | 通过（CSS 50.67 kB / JS 1,099.62 kB，gzip 360.87 kB） |
-| `npm run test:e2e` | 4/4 通过（需先启动带 CDP 的窗口，见 README） |
+| `cargo clippy --all-targets` | 0 warnings |
+| `npm run build:web` | 通过（CSS 51.97 kB / JS 1,104.72 kB，gzip 362.57 kB） |
+| `npm run test:e2e` | 5/5 通过（HTTP、变量持久化、SSE、取消、WebSocket） |
 
 ## v0.2.0 回归重点
 
