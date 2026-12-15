@@ -9,6 +9,8 @@ import type {
   Environment,
   HistoryEntry,
   HttpEvent,
+  KeyValue,
+  LegacyHistoryStatus,
   RequestDoc,
   ScriptOutcome,
   SendArgs,
@@ -58,18 +60,29 @@ export const backend = {
     id: string | null,
     set: Record<string, string>,
     removed: string[],
-  ) => invoke<boolean>("variables_apply", { scope, id, set, removed }),
+    secretUpdates: string[] = [],
+  ) => invoke<boolean>("variables_apply", { scope, id, set, removed, secretUpdates }),
   getSettings: () => invoke<SettingsMap>("settings_get"),
   setSetting: (key: string, value: unknown) =>
     invoke<SettingsMap>("settings_set", { patch: { [key]: value } }),
+  saveGlobalVariables: (variables: KeyValue[], expectedRevision?: number) =>
+    invoke<{ variables: KeyValue[]; revision: number }>("save_global_variables", {
+      variables,
+      expectedRevision: expectedRevision ?? null,
+    }),
   listHistory: (limit = 200, offset = 0, search?: string) =>
     invoke<HistoryEntry[]>("history_list", { limit, offset, query: search ?? null }),
   deleteHistory: (id: string) => invoke<void>("history_delete", { id }),
   clearHistory: () => invoke<void>("history_clear"),
   createBackup: () => invoke<BackupInfo>("backup_create"),
+  createSensitiveBackup: () => invoke<{ path: string; name: string }>("backup_create_sensitive"),
   listBackups: () => invoke<BackupInfo[]>("backup_list"),
   deleteBackup: (name: string) => invoke<void>("backup_delete", { name }),
-  restoreBackup: (name: string) => invoke<void>("backup_restore", { name }),
+  restoreBackup: (name: string, acknowledgeLegacy = false) =>
+    invoke<void>("backup_restore", { name, acknowledgeLegacy }),
+  legacyHistoryStatus: () => invoke<LegacyHistoryStatus>("legacy_history_status"),
+  resolveLegacyHistory: (action: "clear" | "downgrade") =>
+    invoke<void>("resolve_legacy_history", { action }),
   resetData: () => invoke<void>("data_reset"),
   openFolder: (kind: "data" | "logs" | "backups" | "temp") => invoke<void>("open_folder", { kind }),
   revealFile: (path: string) => invoke<void>("reveal_file", { path }),

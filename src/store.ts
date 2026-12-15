@@ -8,6 +8,7 @@ import type {
   HistoryEntry,
   HttpEvent,
   KeyValue,
+  LegacyHistoryStatus,
   RequestDoc,
   ResponseState,
   SettingsMap,
@@ -81,6 +82,7 @@ export interface RequestTab {
   terminal: boolean;
   sendId?: string;
   runtimeVars: Record<string, string>;
+  runtimeSecrets: Record<string, boolean>;
 }
 
 export interface WsState {
@@ -113,6 +115,11 @@ interface AppStore {
   wsOpen: boolean;
   pendingCloseId: string | null;
   backups: BackupInfo[];
+  legacyHistory: LegacyHistoryStatus | null;
+  conflict:
+    | { kind: "collection"; draft: Collection; currentRevision: number }
+    | { kind: "environment"; draft: Environment; currentRevision: number }
+    | null;
   ws: WsState;
   wsMessages: WsMessage[];
   wsDropped: number;
@@ -123,6 +130,8 @@ interface AppStore {
   reloadEnvironments: () => Promise<void>;
   reloadSettings: () => Promise<void>;
   reloadHistory: (search?: string) => Promise<void>;
+  resolveLegacyHistory: (action: "clear" | "downgrade") => Promise<void>;
+  resolveConflict: (action: "reload" | "overwrite" | "cancel") => Promise<void>;
   clearHistory: () => Promise<void>;
   setSidebarTab: (tab: SidebarTab) => void;
   setSearch: (value: string) => void;
@@ -149,14 +158,14 @@ interface AppStore {
   cancelActive: () => Promise<void>;
   updateSettings: (key: string, value: unknown) => Promise<void>;
   setActiveEnv: (id: string) => Promise<void>;
-  saveCollection: (collection: Collection) => Promise<void>;
+  saveCollection: (collection: Collection) => Promise<boolean>;
   deleteCollection: (id: string) => Promise<void>;
   deleteRequest: (id: string) => Promise<void>;
-  saveEnvironment: (environment: Environment) => Promise<void>;
+  saveEnvironment: (environment: Environment) => Promise<boolean>;
   deleteEnvironment: (id: string) => Promise<void>;
   loadBackups: () => Promise<void>;
   createBackup: () => Promise<void>;
-  restoreBackup: (path: string) => Promise<void>;
+  restoreBackup: (path: string, acknowledgeLegacy?: boolean) => Promise<void>;
   deleteBackup: (name: string) => Promise<void>;
   resetData: () => Promise<void>;
   wsConnect: (args: { url: string; headers: Array<{ key: string; value: string }>; subprotocols: string[]; verifyTls: boolean; timeoutMs: number }) => Promise<void>;
@@ -200,6 +209,7 @@ export function mergeVariables(
   current: KeyValue[] | undefined,
   update: Record<string, string> | undefined,
   removed: string[] | undefined,
+  secretKeys?: Set<string>,
 ): KeyValue[] {
   const removedKeys = new Set(removed ?? []);
   const result = (current ?? [])
@@ -211,8 +221,9 @@ export function mergeVariables(
     if (existing) {
       existing.value = value;
       existing.enabled = true;
+      if (secretKeys?.has(key)) existing.secret = true;
     } else {
-      result.push({ key, value, enabled: true });
+      result.push({ key, value, enabled: true, ...(secretKeys?.has(key) ? { secret: true } : {}) });
     }
   }
   return result;
@@ -267,6 +278,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   wsOpen: false,
   pendingCloseId: null,
   backups: [],
+  legacyHistory: null,
+  conflict: null,
   ws: { connected: false, connecting: false, url: "", protocol: null },
   wsMessages: [],
   wsDropped: 0,
@@ -274,15 +287,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   init: async () => {
     if (get().bootstrapped) return;
     try {
-      const [info, collections, requests, environments, settings, history] = await Promise.all([
+      const [info, collections, requests, environments, settings, history, legacyHistory] = await Promise.all([
         backend.appInfo(),
         backend.listCollections(),
         backend.listRequests(),
         backend.listEnvironments(),
         backend.getSettings(),
         backend.listHistory(200, 0),
+        backend.legacyHistoryStatus(),
       ]);
-      set({ info, collections, requests, environments, settings, history });
+      set({ info, collections, requests, environments, settings, history, legacyHistory });
       const first = requests[0];
       if (first) {
         get().openRequest(first.id);
@@ -319,6 +333,52 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  resolveLegacyHistory: async (action) => {
+    await backend.resolveLegacyHistory(action);
+    set({ legacyHistory: { pending: false, count: 0 } });
+    await get().reloadHistory();
+  },
+
+  resolveConflict: async (action) => {
+    const conflict = get().conflict;
+    if (!conflict) return;
+    if (action === "cancel") {
+      set({ conflict: null });
+      return;
+    }
+    if (action === "reload") {
+      if (conflict.kind === "collection") await get().reloadCollections();
+      else await get().reloadEnvironments();
+      set({ conflict: null });
+      return;
+    }
+    try {
+      if (conflict.kind === "collection") {
+        const saved = await backend.saveCollection({ ...conflict.draft, revision: conflict.currentRevision });
+        const collections = get().collections.some((item) => item.id === saved.id)
+          ? get().collections.map((item) => (item.id === saved.id ? saved : item))
+          : [...get().collections, saved];
+        set({ collections, conflict: null });
+        toast.success("集合已覆盖保存");
+      } else {
+        const saved = await backend.saveEnvironment({ ...conflict.draft, revision: conflict.currentRevision });
+        const environments = get().environments.some((item) => item.id === saved.id)
+          ? get().environments.map((item) => (item.id === saved.id ? saved : item))
+          : [...get().environments, saved];
+        set({ environments, conflict: null });
+        toast.success("环境已覆盖保存");
+      }
+    } catch (error) {
+      const match = /CONFLICT:(\d+)/.exec(errorMessage(error));
+      if (match) {
+        set({ conflict: { ...conflict, currentRevision: Number(match[1]) } });
+        toast.error("配置再次发生冲突，请重新选择");
+      } else {
+        toast.error(errorMessage(error));
+      }
+    }
+  },
+
   setSidebarTab: (sidebarTab) => set({ sidebarTab }),
   setSearch: (search) => set({ search }),
   setCommandOpen: (commandOpen) => set({ commandOpen }),
@@ -346,6 +406,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       sending: false,
       terminal: false,
       runtimeVars: {},
+      runtimeSecrets: {},
     };
     set({ tabs: [...state.tabs, tab], activeTabId: tab.id });
   },
@@ -366,6 +427,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       sending: false,
       terminal: false,
       runtimeVars: {},
+      runtimeSecrets: {},
     };
     set({ tabs: [...get().tabs, tab], activeTabId: tab.id });
   },
@@ -381,6 +443,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       sending: false,
       terminal: false,
       runtimeVars: {},
+      runtimeSecrets: {},
     };
     set({ tabs: [...state.tabs, tab], activeTabId: tab.id });
   },
@@ -498,6 +561,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         globals: state.settings.globalVariables,
         globalSettings: state.settings,
         runtime: tab.runtimeVars,
+        runtimeSecrets: tab.runtimeSecrets,
         saveHistory: true,
       });
     } catch (error) {
@@ -563,8 +627,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         : [...get().collections, saved];
       set({ collections });
       toast.success("集合已保存");
+      return true;
     } catch (error) {
+      const match = /CONFLICT:(\d+)/.exec(errorMessage(error));
+      if (match) {
+        set({ conflict: { kind: "collection", draft: collection, currentRevision: Number(match[1]) } });
+        return false;
+      }
       toast.error(errorMessage(error));
+      return false;
     }
   },
 
@@ -601,8 +672,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         : [...get().environments, saved];
       set({ environments });
       toast.success("环境已保存");
+      return true;
     } catch (error) {
+      const match = /CONFLICT:(\d+)/.exec(errorMessage(error));
+      if (match) {
+        set({ conflict: { kind: "environment", draft: environment, currentRevision: Number(match[1]) } });
+        return false;
+      }
       toast.error(errorMessage(error));
+      return false;
     }
   },
 
@@ -633,9 +711,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
-  restoreBackup: async (path) => {
+  restoreBackup: async (path, acknowledgeLegacy = false) => {
     try {
-      await backend.restoreBackup(path);
+      await backend.restoreBackup(path, acknowledgeLegacy);
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -761,8 +839,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const chunks = stream?.chunks ?? [];
       streams.delete(tabId);
       const globals = event.globalVars ?? {};
+      const secretUpdates = new Set(event.variableSecretUpdates ?? []);
       const currentGlobals = globalVariables(state.settings);
-      const mergedGlobals = mergeVariables(currentGlobals, globals, event.removedGlobals);
+      const mergedGlobals = mergeVariables(currentGlobals, globals, event.removedGlobals, secretUpdates);
       const globalsChanged =
         JSON.stringify(mergedGlobals) !== JSON.stringify(currentGlobals);
       const environmentId = event.environmentId ?? null;
@@ -775,7 +854,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const collectionVars = event.collectionVars ?? {};
       const removedCollectionVars = event.removedCollectionVars ?? [];
       const mergedEnvironment = environment
-        ? mergeVariables(environment.variables, envVars, removedEnvVars)
+        ? mergeVariables(environment.variables, envVars, removedEnvVars, secretUpdates)
         : environment;
       const environmentChanged = Boolean(
         environment &&
@@ -783,7 +862,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           JSON.stringify(mergedEnvironment) !== JSON.stringify(environment.variables),
       );
       const mergedCollection = collection
-        ? mergeVariables(collection.variables, collectionVars, removedCollectionVars)
+        ? mergeVariables(collection.variables, collectionVars, removedCollectionVars, secretUpdates)
         : undefined;
       const collectionChanged = Boolean(
         collection && mergedCollection && JSON.stringify(mergedCollection) !== JSON.stringify(collection.variables),
@@ -793,9 +872,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ...(event.variables ?? {}),
       };
       for (const key of event.removedVariables ?? []) delete runtimeVars[key];
+      const runtimeSecrets = { ...tab.runtimeSecrets };
+      for (const key of event.removedVariables ?? []) delete runtimeSecrets[key];
+      for (const key of secretUpdates) {
+        if (Object.prototype.hasOwnProperty.call(runtimeVars, key)) runtimeSecrets[key] = true;
+      }
       if (!environment) {
         Object.assign(runtimeVars, envVars);
         for (const key of removedEnvVars) delete runtimeVars[key];
+        for (const key of removedEnvVars) delete runtimeSecrets[key];
+        for (const key of secretUpdates) {
+          if (Object.prototype.hasOwnProperty.call(runtimeVars, key)) runtimeSecrets[key] = true;
+          else delete runtimeSecrets[key];
+        }
       }
       const warnings = [...(event.warnings ?? [])];
       const envChanges = Object.keys(envVars).length > 0 || removedEnvVars.length > 0;
@@ -829,6 +918,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           sending: false,
           terminal: true,
           runtimeVars,
+          runtimeSecrets,
           response: current.response
             ? {
                 ...current.response,
@@ -847,7 +937,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       });
       if (globalsChanged) {
         void backend
-          .applyVariables("global", null, globals, event.removedGlobals ?? [])
+          .applyVariables("global", null, globals, event.removedGlobals ?? [], [...secretUpdates])
           .then((found) => {
             if (!found) void get().reloadSettings();
           })
@@ -858,7 +948,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       if (environment && environmentChanged) {
         void backend
-          .applyVariables("environment", environment.id, envVars, removedEnvVars)
+          .applyVariables("environment", environment.id, envVars, removedEnvVars, [...secretUpdates])
           .then((found) => {
             if (!found) {
               toast.warning("发送时的环境已被删除，环境变量修改未保存");
@@ -872,7 +962,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       if (collection && collectionChanged) {
         void backend
-          .applyVariables("collection", collection.id, collectionVars, removedCollectionVars)
+          .applyVariables("collection", collection.id, collectionVars, removedCollectionVars, [...secretUpdates])
           .then((found) => {
             if (!found) {
               toast.warning("请求所属集合已被删除，集合变量修改未保存");

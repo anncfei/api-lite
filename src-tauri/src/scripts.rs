@@ -23,6 +23,7 @@ fn prelude(
     env: &HashMap<String, String>,
     collection: &HashMap<String, String>,
     globals: &HashMap<String, String>,
+    secret_values: &[String],
 ) -> String {
     format!(
         r#"
@@ -37,6 +38,15 @@ var __tests = [];
 var __saved = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: {{}} }};
 var __removed = {{ variables: {{}}, environment: {{}}, collection: {{}}, globals: {{}} }};
 var __scriptError = null;
+var __secretRead = false;
+var __secretValues = {secrets};
+var __isSecret = function(v) {{
+  if (v === null || typeof v === "undefined") return false;
+  for (var i = 0; i < __secretValues.length; i++) {{
+    if (String(v) === __secretValues[i] || String(v).indexOf(__secretValues[i]) !== -1) return true;
+  }}
+  return false;
+}};
 var __respHeaders = __response && Array.isArray(__response.headers) ? __response.headers : [];
 if (__response) {{
   var __rawText = typeof __response.text === "string" ? __response.text : "";
@@ -91,25 +101,25 @@ var pm = {{
   request: __request,
   response: __response,
   variables: {{
-    get: function(k) {{ return __lookup(__saved.variables, __vars, __removed.variables, k); }},
+    get: function(k) {{ var v = __lookup(__saved.variables, __vars, __removed.variables, k); if (__isSecret(v)) __secretRead = true; return v; }},
     set: function(k, v) {{ __saved.variables[k] = String(v); delete __removed.variables[k]; }},
     unset: function(k) {{ delete __saved.variables[k]; __removed.variables[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   environment: {{
-    get: function(k) {{ return __lookup(__saved.environment, __env, __removed.environment, k); }},
+    get: function(k) {{ var v = __lookup(__saved.environment, __env, __removed.environment, k); if (__isSecret(v)) __secretRead = true; return v; }},
     set: function(k, v) {{ __saved.environment[k] = String(v); delete __removed.environment[k]; }},
     unset: function(k) {{ delete __saved.environment[k]; __removed.environment[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   collectionVariables: {{
-    get: function(k) {{ return __lookup(__saved.collection, __collection, __removed.collection, k); }},
+    get: function(k) {{ var v = __lookup(__saved.collection, __collection, __removed.collection, k); if (__isSecret(v)) __secretRead = true; return v; }},
     set: function(k, v) {{ __saved.collection[k] = String(v); delete __removed.collection[k]; }},
     unset: function(k) {{ delete __saved.collection[k]; __removed.collection[k] = true; }},
     has: function(k) {{ return this.get(k) !== undefined; }}
   }},
   globals: {{
-    get: function(k) {{ return __lookup(__saved.globals, __globals, __removed.globals, k); }},
+    get: function(k) {{ var v = __lookup(__saved.globals, __globals, __removed.globals, k); if (__isSecret(v)) __secretRead = true; return v; }},
     set: function(k, v) {{ __saved.globals[k] = String(v); delete __removed.globals[k]; }},
     unset: function(k) {{ delete __saved.globals[k]; __removed.globals[k] = true; }}
   }},
@@ -157,7 +167,8 @@ globalThis.__collect = function() {{
     removedEnvVars: Object.keys(__removed.environment),
     removedCollectionVars: Object.keys(__removed.collection),
     removedGlobalVars: Object.keys(__removed.globals),
-    error: __scriptError
+    error: __scriptError,
+    secretRead: __secretRead
   }});
 }};
 "#,
@@ -167,6 +178,7 @@ globalThis.__collect = function() {{
         env = map_literal(env),
         collection = map_literal(collection),
         globals = map_literal(globals),
+        secrets = serde_json::to_string(secret_values).unwrap_or_else(|_| "[]".to_string()),
     )
 }
 
@@ -247,6 +259,10 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
             .get("error")
             .and_then(|v| v.as_str())
             .map(str::to_string),
+        secret_read: value
+            .get("secretRead")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -267,6 +283,31 @@ pub fn execute(
     collection_vars: &HashMap<String, String>,
     global_vars: &HashMap<String, String>,
 ) -> ScriptOutcome {
+    execute_with_secrets(
+        _mode,
+        code,
+        request,
+        response,
+        variables,
+        env_vars,
+        collection_vars,
+        global_vars,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_with_secrets(
+    _mode: &str,
+    code: &str,
+    request: &serde_json::Value,
+    response: &serde_json::Value,
+    variables: &HashMap<String, String>,
+    env_vars: &HashMap<String, String>,
+    collection_vars: &HashMap<String, String>,
+    global_vars: &HashMap<String, String>,
+    secret_values: &[String],
+) -> ScriptOutcome {
     let mut outcome = ScriptOutcome {
         request: None,
         tests: Vec::new(),
@@ -281,6 +322,7 @@ pub fn execute(
         removed_global_vars: Vec::new(),
         warnings: Vec::new(),
         error: None,
+        secret_read: false,
     };
 
     let runtime = match Runtime::new() {
@@ -314,7 +356,15 @@ pub fn execute(
     };
 
     let result = context.with(|ctx| -> Result<String, String> {
-        let prelude = prelude(request, response, variables, env_vars, collection_vars, global_vars);
+        let prelude = prelude(
+            request,
+            response,
+            variables,
+            env_vars,
+            collection_vars,
+            global_vars,
+            secret_values,
+        );
         ctx.eval::<(), _>(prelude.as_str())
             .map_err(|err| format!("初始化 pm API 失败: {err}"))?;
         ctx.eval::<(), _>("var module = { exports: {} }; var exports = module.exports;")
@@ -605,5 +655,49 @@ mod tests {
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
         assert!(outcome.tests[0].passed);
         let _ = empty_map();
+    }
+
+    #[test]
+    fn reading_a_secret_marks_the_outcome_as_secret_read() {
+        let mut env = HashMap::new();
+        env.insert("apiToken".to_string(), "abc123".to_string());
+        let outcome = execute_with_secrets(
+            "pre",
+            "pm.environment.set('copied', pm.environment.get('apiToken'));",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &HashMap::new(),
+            &env,
+            &HashMap::new(),
+            &HashMap::new(),
+            &["abc123".to_string()],
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.secret_read);
+        assert_eq!(
+            outcome.env_vars.get("copied").map(String::as_str),
+            Some("abc123")
+        );
+    }
+
+    #[test]
+    fn script_that_does_not_read_secrets_is_not_tainted() {
+        let outcome = execute_with_secrets(
+            "test",
+            "pm.environment.set('visible', 'plain');",
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &HashMap::new(),
+            &empty_map(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &["abc123".to_string()],
+        );
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(!outcome.secret_read);
+        assert_eq!(
+            outcome.env_vars.get("visible").map(String::as_str),
+            Some("plain")
+        );
     }
 }

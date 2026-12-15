@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Braces,
   ChevronDown,
   ChevronRight,
   Clock3,
@@ -17,10 +18,12 @@ import {
   X,
 } from "lucide-react";
 import { useAppStore } from "../store";
-import type { Collection, RequestDoc } from "../types";
+import type { Collection, KeyValue, RequestDoc } from "../types";
 import { formatDuration, methodColor, timeAgo, truncate } from "../lib/utils";
+import { validateVariables } from "../lib/variables";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
+import { VariablesEditor } from "./VariablesEditor";
 
 interface CollectionWithRequests extends Collection {
   requests?: RequestDoc[];
@@ -54,6 +57,9 @@ export function Sidebar() {
   const [collectionModal, setCollectionModal] = useState(false);
   const [collectionName, setCollectionName] = useState("");
   const [collectionDescription, setCollectionDescription] = useState("");
+  const [collectionVariables, setCollectionVariables] = useState<KeyValue[]>([]);
+  const [variablesTarget, setVariablesTarget] = useState<Collection | null>(null);
+  const [variablesDraft, setVariablesDraft] = useState<KeyValue[]>([]);
   const [historySearch, setHistorySearch] = useState("");
 
   useEffect(() => {
@@ -95,16 +101,39 @@ export function Sidebar() {
   const submitCollection = async () => {
     const name = collectionName.trim();
     if (!name) return;
+    const variableError = validateVariables(collectionVariables);
+    if (variableError) {
+      window.alert(variableError);
+      return;
+    }
     await saveCollection({
       id: "",
       name,
       description: collectionDescription.trim(),
-      variables: [],
+      variables: collectionVariables,
       folders: [],
     });
     setCollectionName("");
     setCollectionDescription("");
+    setCollectionVariables([]);
     setCollectionModal(false);
+  };
+
+  const openCollectionVariables = (collection: Collection) => {
+    setVariablesTarget(collection);
+    setVariablesDraft(structuredClone(collection.variables ?? []));
+  };
+
+  const submitCollectionVariables = async () => {
+    if (!variablesTarget) return;
+    const variableError = validateVariables(variablesDraft);
+    if (variableError) {
+      window.alert(variableError);
+      return;
+    }
+    const saved = await saveCollection({ ...variablesTarget, variables: variablesDraft });
+    if (!saved) return;
+    setVariablesTarget(null);
   };
 
   const filteredHistory = useMemo(() => {
@@ -197,6 +226,7 @@ export function Sidebar() {
                   onDelete={() => {
                     if (window.confirm(`删除集合「${collection.name}」及其中的所有请求？`)) void deleteCollection(collection.id);
                   }}
+                  onVariables={() => openCollectionVariables(collection)}
                   onDeleteRequest={(id) => {
                     if (!id) return;
                     if (window.confirm("删除这个请求？")) void deleteRequest(id);
@@ -295,7 +325,35 @@ export function Sidebar() {
               <span className="mb-1 block text-ui-sm text-[var(--text-soft)]">描述（可选）</span>
               <input className="input" value={collectionDescription} onChange={(event) => setCollectionDescription(event.target.value)} placeholder="这个集合是做什么的" />
             </label>
+            <div>
+              <div className="mb-1 text-ui-sm text-[var(--text-soft)]">变量（可选）</div>
+              <VariablesEditor variables={collectionVariables} onChange={setCollectionVariables} emptyHint="集合变量只在所属集合的请求中生效。" />
+            </div>
           </div>
+        </Modal>
+      ) : null}
+      {variablesTarget ? (
+        <Modal
+          title={`集合变量 · ${variablesTarget.name}`}
+          subtitle="变量仅在该集合内的请求中生效；加密变量会进入历史脱敏范围"
+          onClose={() => setVariablesTarget(null)}
+          width="max-w-2xl"
+          footer={
+            <>
+              <button className="btn" onClick={() => setVariablesTarget(null)}>
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={Boolean(validateVariables(variablesDraft))}
+                onClick={() => void submitCollectionVariables()}
+              >
+                保存
+              </button>
+            </>
+          }
+        >
+          <VariablesEditor variables={variablesDraft} onChange={setVariablesDraft} />
         </Modal>
       ) : null}
     </aside>
@@ -311,6 +369,7 @@ function CollectionTree({
   onOpen,
   onNew,
   onDelete,
+  onVariables,
   onDeleteRequest,
 }: {
   collection: Collection;
@@ -321,6 +380,7 @@ function CollectionTree({
   onOpen: (id: string) => void;
   onNew: () => void;
   onDelete: () => void;
+  onVariables: () => void;
   onDeleteRequest: (id: string) => void;
 }) {
   const folders = collection.folders ?? [];
@@ -370,6 +430,16 @@ function CollectionTree({
         </button>
         <button className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100" onClick={onNew} title="新建请求">
           <Plus size={12} />
+        </button>
+        <button
+          className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100"
+          onClick={(event) => {
+            event.stopPropagation();
+            onVariables();
+          }}
+          title="集合变量"
+        >
+          <Braces size={11} />
         </button>
         <button className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100" onClick={onDelete} title="删除集合">
           <Trash2 size={11} />

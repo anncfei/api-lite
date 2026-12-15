@@ -5,6 +5,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http::header::{HeaderName, HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
@@ -16,6 +17,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 
 const OUTBOUND_QUEUE: usize = 256;
+const OUTBOUND_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INBOUND_MESSAGES: usize = 1000;
 const MAX_INBOUND_BYTES: usize = 8 * 1024 * 1024;
@@ -35,6 +37,7 @@ fn web_socket_config() -> WebSocketConfig {
 struct WsConn {
     token: CancellationToken,
     sender: mpsc::Sender<Message>,
+    queued: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Default)]
@@ -47,18 +50,46 @@ impl WsManager {
         Self::default()
     }
 
-    fn insert(&self, id: &str, token: CancellationToken, sender: mpsc::Sender<Message>) {
+    pub fn begin(
+        &self,
+        id: &str,
+        token: &CancellationToken,
+    ) -> (mpsc::Receiver<Message>, Arc<AtomicUsize>) {
+        let (sender, receiver) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
         if let Ok(mut map) = self.conns.lock() {
             if let Some(old) = map.remove(id) {
                 old.token.cancel();
             }
-            map.insert(id.to_string(), WsConn { token, sender });
+            map.insert(
+                id.to_string(),
+                WsConn {
+                    token: token.clone(),
+                    sender,
+                    queued: queued.clone(),
+                },
+            );
         }
+        (receiver, queued)
     }
 
     fn remove(&self, id: &str) {
         if let Ok(mut map) = self.conns.lock() {
             map.remove(id);
+        }
+    }
+
+    #[cfg(test)]
+    fn insert(&self, id: &str, token: CancellationToken, sender: mpsc::Sender<Message>) {
+        if let Ok(mut map) = self.conns.lock() {
+            map.insert(
+                id.to_string(),
+                WsConn {
+                    token,
+                    sender,
+                    queued: Arc::new(AtomicUsize::new(0)),
+                },
+            );
         }
     }
 
@@ -70,7 +101,7 @@ impl WsManager {
         let conn = map
             .get(id)
             .ok_or_else(|| AppError::msg("WebSocket 未连接"))?;
-        let message = match kind {
+        let (message, size) = match kind {
             "binary" => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(data)
@@ -81,9 +112,10 @@ impl WsManager {
                         MAX_MESSAGE_BYTES / 1024 / 1024
                     )));
                 }
-                Message::Binary(Bytes::from(bytes))
+                let size = bytes.len();
+                (Message::Binary(Bytes::from(bytes)), size)
             }
-            "ping" => Message::Ping(Bytes::new()),
+            "ping" => (Message::Ping(Bytes::new()), 0),
             _ => {
                 if data.len() > MAX_MESSAGE_BYTES {
                     return Err(AppError::msg(format!(
@@ -91,14 +123,30 @@ impl WsManager {
                         MAX_MESSAGE_BYTES / 1024 / 1024
                     )));
                 }
-                Message::Text(data.to_string().into())
+                (Message::Text(data.to_string().into()), data.len())
             }
         };
+        let reserved = conn
+            .queued
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                let next = current.saturating_add(size);
+                (next <= OUTBOUND_MAX_BYTES).then_some(next)
+            });
+        if reserved.is_err() {
+            return Err(AppError::msg(format!(
+                "WebSocket 待发送数据已超过 {} MiB 预算，请稍后再试",
+                OUTBOUND_MAX_BYTES / 1024 / 1024
+            )));
+        }
         conn.sender.try_send(message).map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => {
+                conn.queued.fetch_sub(size, Ordering::AcqRel);
                 AppError::msg("WebSocket 发送队列已满，请稍后再试")
             }
-            mpsc::error::TrySendError::Closed(_) => AppError::msg("WebSocket 已关闭"),
+            mpsc::error::TrySendError::Closed(_) => {
+                conn.queued.fetch_sub(size, Ordering::AcqRel);
+                AppError::msg("WebSocket 已关闭")
+            }
         })?;
         Ok(())
     }
@@ -177,18 +225,40 @@ pub async fn connect(
     channel: Channel<WsEvent>,
     manager: WsManager,
     token: CancellationToken,
+    mut receiver: mpsc::Receiver<Message>,
+    queued: Arc<AtomicUsize>,
 ) -> AppResult<()> {
-    let request = request_from_args(&args)?;
-    let (sender, mut receiver) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
-    manager.insert(&args.id, token.clone(), sender);
+    let request = match request_from_args(&args) {
+        Ok(request) => request,
+        Err(err) => {
+            manager.remove(&args.id);
+            let _ = channel.send(WsEvent::Error {
+                message: err.to_string(),
+            });
+            let _ = channel.send(WsEvent::Closed {
+                code: Some(1002),
+                reason: "无效的连接参数".to_string(),
+            });
+            return Ok(());
+        }
+    };
     let id = args.id.clone();
     let _ = channel.send(WsEvent::Connecting);
 
-    let connect_result = tokio::time::timeout(
-        Duration::from_secs(20),
-        tokio_tungstenite::connect_async_with_config(request, Some(web_socket_config()), false),
-    )
-    .await;
+    let connect_result = tokio::select! {
+        _ = token.cancelled() => {
+            manager.remove(&id);
+            let _ = channel.send(WsEvent::Closed {
+                code: Some(1000),
+                reason: "用户已断开".to_string(),
+            });
+            return Ok(());
+        }
+        result = tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio_tungstenite::connect_async_with_config(request, Some(web_socket_config()), false),
+        ) => result,
+    };
     let (ws, response) = match connect_result {
         Ok(Ok(value)) => value,
         Ok(Err(err)) => {
@@ -196,12 +266,20 @@ pub async fn connect(
             let _ = channel.send(WsEvent::Error {
                 message: format!("WebSocket 连接失败: {err}"),
             });
+            let _ = channel.send(WsEvent::Closed {
+                code: None,
+                reason: "连接失败".to_string(),
+            });
             return Ok(());
         }
         Err(_) => {
             manager.remove(&id);
             let _ = channel.send(WsEvent::Error {
                 message: "WebSocket 连接超时".to_string(),
+            });
+            let _ = channel.send(WsEvent::Closed {
+                code: None,
+                reason: "连接超时".to_string(),
             });
             return Ok(());
         }
@@ -232,13 +310,29 @@ pub async fn connect(
             outbound = receiver.recv() => {
                 match outbound {
                     Some(message) => {
+                        let size = match &message {
+                            Message::Text(text) => text.len(),
+                            Message::Binary(bytes) => bytes.len(),
+                            _ => 0,
+                        };
                         if let Err(err) = sink.send(message).await {
                             flush_messages(&channel, &mut pending);
                             let _ = channel.send(WsEvent::Error { message: format!("发送失败: {err}") });
+                            let _ = channel.send(WsEvent::Closed {
+                                code: None,
+                                reason: "发送失败".to_string(),
+                            });
                             break;
                         }
+                        queued.fetch_sub(size, Ordering::AcqRel);
                     }
-                    None => break,
+                    None => {
+                        let _ = channel.send(WsEvent::Closed {
+                            code: None,
+                            reason: "连接已关闭".to_string(),
+                        });
+                        break;
+                    }
                 }
             }
             _ = tokio::time::sleep(BATCH_FLUSH), if !pending.is_empty() => {
@@ -382,6 +476,12 @@ pub async fn connect(
                                 reason: message,
                             });
                         }
+                        if !terminal {
+                            let _ = channel.send(WsEvent::Closed {
+                                code: None,
+                                reason: "连接已关闭".to_string(),
+                            });
+                        }
                         break;
                     }
                     None => {
@@ -431,6 +531,48 @@ mod tests {
         assert_eq!(config.max_message_size, Some(MAX_MESSAGE_BYTES));
         assert_eq!(config.max_frame_size, Some(MAX_MESSAGE_BYTES));
         assert_eq!(config.max_write_buffer_size, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn inbound_budget_allows_exact_limit_and_rejects_next_byte() {
+        assert!(!inbound_budget_exceeded(
+            MAX_INBOUND_MESSAGES - 1,
+            MAX_INBOUND_BYTES - 1,
+            1
+        ));
+        assert!(inbound_budget_exceeded(
+            MAX_INBOUND_MESSAGES - 1,
+            MAX_INBOUND_BYTES,
+            1
+        ));
+        assert!(!inbound_budget_exceeded(0, 0, 0));
+    }
+
+    #[test]
+    fn request_builder_adds_protocols_and_ignores_reserved_headers() {
+        let args = WsConnectArgs {
+            id: "x".into(),
+            url: "wss://example.com/socket".into(),
+            headers: vec![HeaderPair {
+                key: "X-Trace".into(),
+                value: "yes".into(),
+            }],
+            protocols: vec!["chat".into(), "v1".into()],
+        };
+        let request = request_from_args(&args).unwrap();
+        assert_eq!(request.headers().get("x-trace").unwrap(), "yes");
+        assert_eq!(
+            request.headers().get("sec-websocket-protocol").unwrap(),
+            "chat, v1"
+        );
+        let reserved = WsConnectArgs {
+            headers: vec![HeaderPair {
+                key: "Sec-WebSocket-Key".into(),
+                value: "evil".into(),
+            }],
+            ..args
+        };
+        assert!(request_from_args(&reserved).is_ok());
     }
 
     #[test]

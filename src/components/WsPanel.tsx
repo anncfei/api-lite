@@ -46,7 +46,7 @@ export function WsPanel() {
           <input className="input h-8 flex-1 font-mono text-ui-sm" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="wss://example.com/socket" />
           <input className="input h-8 w-36 font-mono text-ui-xs" value={protocols} onChange={(event) => setProtocols(event.target.value)} placeholder="子协议，逗号分隔" />
           {connected || connecting ? (
-            <button className="btn h-8 gap-1 border border-[var(--danger)]/35 text-[var(--danger)]" onClick={() => void wsClose()} disabled={connecting}>
+            <button className="btn h-8 gap-1 border border-[var(--danger)]/35 text-[var(--danger)]" onClick={() => void wsClose()}>
               <Unplug size={12} /> 断开
             </button>
           ) : (

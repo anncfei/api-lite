@@ -95,6 +95,7 @@ export interface Collection {
   folders?: Folder[];
   createdAt?: string;
   updatedAt?: string;
+  revision?: number;
 }
 
 export interface EnvironmentVariable extends KeyValue {
@@ -107,6 +108,7 @@ export interface Environment {
   variables: EnvironmentVariable[];
   createdAt?: string;
   updatedAt?: string;
+  revision?: number;
 }
 
 export type VariableScope = "environment" | "collection" | "global";
@@ -125,6 +127,8 @@ export interface HistoryEntry {
   request: RequestDoc;
   response?: { headers?: KeyValue[]; bodyPreview?: string };
   tests?: TestResult[];
+  degraded?: boolean;
+  detailLevel?: "redacted" | "metadata";
 }
 
 export interface TestResult {
@@ -190,6 +194,7 @@ export interface HttpDoneEvent {
   warnings?: string[];
   historyError?: string | null;
   environmentId?: string | null;
+  variableSecretUpdates?: string[];
 }
 
 export interface HttpErrorEvent {
@@ -276,6 +281,8 @@ export interface SendArgs {
   requestSnapshot: RequestDoc;
   saveHistory: boolean;
   historyDetailLevel?: "redacted" | "metadata";
+  secretValues?: string[];
+  safeRequest?: RequestDoc;
 }
 
 export interface AppInfo {
@@ -295,6 +302,16 @@ export interface BackupInfo {
   size: number;
   isMigration?: boolean;
   modified?: string;
+  isSensitive?: boolean;
+  containsLegacyHistory?: boolean;
+  requiresConfirmation?: boolean;
+  userVersion?: number | null;
+  historyCount?: number | null;
+}
+
+export interface LegacyHistoryStatus {
+  pending: boolean;
+  count: number;
 }
 
 export type SidebarTab = "collections" | "history";

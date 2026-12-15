@@ -3,6 +3,7 @@ export interface VariableScopes {
   env?: Record<string, string>;
   collection?: Record<string, string>;
   globals?: Record<string, string>;
+  secret?: Record<string, boolean>;
 }
 
 export interface VariableOwner {
@@ -78,6 +79,37 @@ export function resolveVariables(input: string, scopes: VariableScopes, depth = 
   return changed ? resolveVariables(replaced, scopes, depth + 1) : replaced;
 }
 
+export interface ResolvedVariable {
+  value: string;
+  tainted: boolean;
+}
+
+/** Resolve variables while tracking whether the result depends on a secret variable. */
+export function resolveVariablesWithMeta(input: string, scopes: VariableScopes, depth = 0): ResolvedVariable {
+  if (!input || depth > 10) return { value: input, tainted: false };
+  const map = variableMap(scopes);
+  let changed = false;
+  let tainted = false;
+  const replaced = input.replace(/\{\{\s*([^{}\s]+)\s*\}\}/g, (match, rawName: string) => {
+    const name = rawName.trim();
+    if (Object.prototype.hasOwnProperty.call(map, name)) {
+      changed = true;
+      if (scopes.secret?.[name]) tainted = true;
+      const value = map[name];
+      return value == null ? "" : String(value);
+    }
+    const dynamic = dynamicVariables[name];
+    if (dynamic) {
+      changed = true;
+      return dynamic();
+    }
+    return match;
+  });
+  if (!changed) return { value: replaced, tainted };
+  const nested = resolveVariablesWithMeta(replaced, scopes, depth + 1);
+  return { value: nested.value, tainted: tainted || nested.tainted };
+}
+
 export function resolveObject<T>(value: T, scopes: VariableScopes): T {
   if (typeof value === "string") return resolveVariables(value, scopes) as T;
   if (Array.isArray(value)) return value.map((item) => resolveObject(item, scopes)) as T;
@@ -101,4 +133,31 @@ export function maskSecret(value: string): string {
   if (!value) return "";
   if (value.length <= 6) return "••••••";
   return `${value.slice(0, 2)}••••••${value.slice(-2)}`;
+}
+
+export interface VariableLike {
+  key: string;
+  enabled?: boolean;
+}
+
+/** Same rules as the backend: enabled names must be non-empty and unique (case-sensitive). */
+export function validateVariables(items: VariableLike[]): string | null {
+  const seen = new Set<string>();
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.enabled === false) continue;
+    const key = item.key.trim();
+    if (!key) return `第 ${index + 1} 行变量名不能为空`;
+    if (seen.has(key)) return `变量名重复：${key}`;
+    seen.add(key);
+  }
+  return null;
+}
+
+export function isVariableRowInvalid(items: VariableLike[], index: number): boolean {
+  const item = items[index];
+  if (!item || item.enabled === false) return false;
+  const key = item.key.trim();
+  if (!key) return true;
+  return items.some((other, otherIndex) => otherIndex !== index && other.enabled !== false && other.key.trim() === key);
 }

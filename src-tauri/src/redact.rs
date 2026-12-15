@@ -28,11 +28,13 @@ fn normalized_key(key: &str) -> String {
 /// `X-Amz-Signature`, `apiToken`, or `clientSecret` cannot slip through.
 const SENSITIVE_SUFFIXES: &[&str] = &[
     "password",
+    "passwordhash",
     "passwd",
     "pwd",
     "secret",
     "token",
     "signature",
+    "sig",
     "apikey",
     "accesskey",
     "secretkey",
@@ -127,6 +129,19 @@ pub fn redact_url(raw: &str) -> String {
             }
         }
     }
+    url.to_string()
+}
+
+/// Keep only scheme, host, port and path. Used by the metadata tier where the
+/// query string and fragment may contain user data.
+pub fn origin_path_url(raw: &str) -> String {
+    let Ok(mut url) = url::Url::parse(raw) else {
+        return String::new();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
     url.to_string()
 }
 
@@ -260,23 +275,16 @@ fn redact_response(response: &mut Value) {
 }
 
 fn metadata_request(request: &Value) -> Value {
-    let body_mode = request
-        .get("body")
-        .and_then(|body| body.get("mode"))
-        .cloned()
-        .unwrap_or_else(|| json!("none"));
+    let url = request
+        .get("url")
+        .and_then(Value::as_str)
+        .map(origin_path_url)
+        .unwrap_or_default();
     json!({
         "id": request.get("id").cloned().unwrap_or(Value::Null),
-        "name": request.get("name").cloned().unwrap_or(Value::Null),
-        "collectionId": request.get("collectionId").cloned().unwrap_or(Value::Null),
-        "folderId": request.get("folderId").cloned().unwrap_or(Value::Null),
         "method": request.get("method").cloned().unwrap_or(Value::Null),
-        "url": request
-            .get("url")
-            .and_then(Value::as_str)
-            .map(redact_url)
-            .unwrap_or_default(),
-        "body": { "mode": body_mode },
+        "url": url,
+        "body": { "mode": "none" },
     })
 }
 
@@ -295,9 +303,12 @@ fn sanitize_tests(value: &mut Value) {
 
 /// Redact one history row according to the user's detail level.
 ///
-/// Unknown levels fall back to `redacted`, never to full detail.
+/// Unknown levels fall back to the stricter metadata tier.
 pub fn redact_history(entry: &mut Value, detail_level: &str) {
     let level = detail_level.to_ascii_lowercase();
+    if level != "metadata" && level != "redacted" {
+        return redact_history(entry, "metadata");
+    }
     if let Some(url) = entry.get("url").and_then(Value::as_str) {
         let redacted_url = redact_url(url);
         entry["url"] = json!(redacted_url);
@@ -306,10 +317,15 @@ pub fn redact_history(entry: &mut Value, detail_level: &str) {
         sanitize_tests(tests);
     }
     if level == "metadata" {
+        if let Some(url) = entry.get("url").and_then(Value::as_str) {
+            entry["url"] = json!(origin_path_url(url));
+        }
         let request = entry.get("request").cloned().unwrap_or(Value::Null);
         entry["request"] = metadata_request(&request);
         if let Some(object) = entry.as_object_mut() {
             object.remove("response");
+            object.remove("name");
+            object.remove("tests");
         }
         return;
     }
@@ -429,8 +445,7 @@ mod tests {
         let text = entry.to_string();
         assert!(!text.contains("alice"), "{text}");
         assert!(!text.contains("token=secret"), "{text}");
-        assert_eq!(entry["tests"][0]["name"], "测试 1");
-        assert_eq!(entry["tests"][0]["passed"], false);
+        assert!(entry.get("tests").is_none(), "{text}");
     }
 
     #[test]
@@ -498,7 +513,7 @@ mod tests {
         ] {
             assert!(!text.contains(sentinel), "{sentinel} leaked: {text}");
         }
-        assert_eq!(entry["tests"][0]["name"], "测试 1");
+        assert!(entry.get("tests").is_none(), "{text}");
     }
 
     #[test]
@@ -553,5 +568,66 @@ mod tests {
         let mut request = json!({"body": {"mode": "binary", "path": "C:/secret.bin"}});
         redact_request(&mut request);
         assert_eq!(request["body"]["path"], "[FILE]");
+    }
+
+    #[test]
+    fn redacts_form_fields_and_hides_files() {
+        let mut request = json!({
+            "body": {
+                "mode": "formdata",
+                "form": [
+                    {"key": "password", "value": "p", "kind": "text"},
+                    {"key": "note", "value": "kept", "kind": "text"},
+                    {"key": "avatar", "value": "x", "fileName": "secret.png", "kind": "file"}
+                ]
+            }
+        });
+        redact_request(&mut request);
+        assert_eq!(request["body"]["form"][0]["value"], "[REDACTED]");
+        assert_eq!(request["body"]["form"][1]["value"], "kept");
+        assert_eq!(request["body"]["form"][2]["value"], "[FILE]");
+        assert_eq!(request["body"]["form"][2]["fileName"], "[FILE]");
+    }
+
+    #[test]
+    fn origin_path_drops_userinfo_query_and_fragment() {
+        assert_eq!(
+            origin_path_url("https://user:pw@example.com/a/b?token=x#frag"),
+            "https://example.com/a/b"
+        );
+        assert_eq!(origin_path_url("not a url"), "");
+    }
+
+    #[test]
+    fn sensitive_key_matching_normalizes_vendor_names() {
+        for key in [
+            "X-Amz-Signature",
+            "apiToken",
+            "client_secret",
+            "X-Api-Key",
+            "passwordHash",
+            "sessionId",
+        ] {
+            assert!(is_sensitive_key(key), "{key}");
+        }
+        for key in ["tokenCount", "keyword", "path", "Accept", "monkey"] {
+            assert!(!is_sensitive_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn redacts_sensitive_query_but_keeps_normal_params() {
+        assert_eq!(
+            redact_url("https://example.com/p?api_key={{SECRET_zr8tdc5w}}&page=2#frag"),
+            "https://example.com/p?api_key=%5BREDACTED%5D&page=2#frag"
+        );
+        assert_eq!(
+            redact_url("https://example.com/p?api_key=secret"),
+            "https://example.com/p?api_key=%5BREDACTED%5D"
+        );
+        assert_eq!(
+            redact_url("https://example.com/p?q=hello"),
+            "https://example.com/p?q=hello"
+        );
     }
 }

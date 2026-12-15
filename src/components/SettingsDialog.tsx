@@ -4,8 +4,11 @@ import { toast } from "sonner";
 import { useAppStore } from "../store";
 import { backend, errorMessage } from "../lib/ipc";
 import { formatBytes, formatDateTime } from "../lib/utils";
+import { validateVariables } from "../lib/variables";
+import type { KeyValue } from "../types";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
+import { VariablesEditor } from "./VariablesEditor";
 
 type Section = "general" | "network" | "data" | "updates" | "about";
 
@@ -41,15 +44,60 @@ export function SettingsDialog() {
   const restoreBackup = useAppStore((state) => state.restoreBackup);
   const deleteBackup = useAppStore((state) => state.deleteBackup);
   const resetData = useAppStore((state) => state.resetData);
+  const reloadSettings = useAppStore((state) => state.reloadSettings);
   const [section, setSection] = useState<Section>("general");
   const [available, setAvailable] = useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<string>("");
+  const [globalDraft, setGlobalDraft] = useState<KeyValue[]>([]);
+  const [globalRevision, setGlobalRevision] = useState(1);
+  const [globalConflict, setGlobalConflict] = useState<number | null>(null);
+  const [savingGlobals, setSavingGlobals] = useState(false);
 
   useEffect(() => {
     if (open) void loadBackups();
   }, [open, loadBackups]);
+
+  const loadGlobalDraft = () => {
+    const current = useAppStore.getState().settings;
+    const variables = Array.isArray(current.globalVariables) ? (current.globalVariables as KeyValue[]) : [];
+    setGlobalDraft(structuredClone(variables));
+    setGlobalRevision(Number(current.globalVariablesRevision ?? 1) || 1);
+    setGlobalConflict(null);
+  };
+
+  useEffect(() => {
+    if (open) loadGlobalDraft();
+  }, [open]);
+
+  const saveGlobals = async (revision = globalRevision) => {
+    const validationError = validateVariables(globalDraft);
+    if (validationError) {
+      toast.error(validationError);
+      return;
+    }
+    setSavingGlobals(true);
+    try {
+      const saved = await backend.saveGlobalVariables(globalDraft, revision);
+      await reloadSettings();
+      setGlobalRevision(saved.revision);
+      setGlobalConflict(null);
+      setGlobalDraft(structuredClone(saved.variables));
+      toast.success("全局变量已保存");
+    } catch (caught) {
+      const message = errorMessage(caught);
+      const match = /CONFLICT:(\d+)/.exec(message);
+      if (match) {
+        setGlobalConflict(Number(match[1]));
+        toast.error("全局变量已在别处更新");
+      } else {
+        toast.error(message);
+      }
+    } finally {
+      setSavingGlobals(false);
+    }
+  };
 
   const patch = (key: string, value: unknown) => void updateSettings(key, value);
 
@@ -191,6 +239,37 @@ export function SettingsDialog() {
                 </p>
               </Group>
 
+              <Group title="全局变量">
+                <p className="mb-2 px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
+                  全局变量对所有请求可用（优先级低于环境与集合），标为加密的值会进入历史脱敏范围。
+                </p>
+                {globalConflict !== null ? (
+                  <div className="mb-2 flex items-center gap-2 rounded-md border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-ui-xs text-amber-500">
+                    <span className="min-w-0 flex-1">配置已在别处更新（最新版本 {globalConflict}）。</span>
+                    <button className="btn h-6 px-2 text-ui-xs" onClick={() => loadGlobalDraft()}>
+                      重新加载
+                    </button>
+                    <button
+                      className="btn h-6 px-2 text-ui-xs"
+                      disabled={savingGlobals}
+                      onClick={() => void saveGlobals(globalConflict)}
+                    >
+                      覆盖远端
+                    </button>
+                  </div>
+                ) : null}
+                <VariablesEditor variables={globalDraft} onChange={setGlobalDraft} emptyHint="暂无全局变量" />
+                <div className="mt-2 flex justify-end">
+                  <button
+                    className="btn btn-primary h-7"
+                    disabled={savingGlobals || Boolean(validateVariables(globalDraft))}
+                    onClick={() => void saveGlobals()}
+                  >
+                    保存全局变量
+                  </button>
+                </div>
+              </Group>
+
               <Group title="备份">
                 <p className="mb-2 px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
                   普通备份会按数量自动轮转；“迁移前备份”是数据库升级前的完整副本，可能包含脱敏前的历史与凭据，仅用于回滚，不会自动删除。
@@ -214,6 +293,14 @@ export function SettingsDialog() {
                               迁移前
                             </span>
                           ) : null}
+                          {backup.containsLegacyHistory ? (
+                            <span
+                              className="rounded bg-rose-400/15 px-1 text-ui-2xs text-rose-500"
+                              title="含旧版历史记录，可能包含明文秘密"
+                            >
+                              敏感
+                            </span>
+                          ) : null}
                         </div>
                         <div className="text-ui-xs text-[var(--text-faint)]">
                           {formatBytes(backup.size)} · {formatDateTime(backup.modified ?? "")}
@@ -227,7 +314,11 @@ export function SettingsDialog() {
                       <button
                         className="btn h-6 px-2 text-ui-xs"
                         onClick={() => {
-                          if (window.confirm("恢复此备份？当前数据库会自动备份，然后应用重启。")) void restoreBackup(backup.name);
+                          const sensitive = Boolean(backup.containsLegacyHistory);
+                          const message = sensitive
+                            ? `备份 ${backup.name} 含旧版历史记录，可能包含明文秘密。恢复后旧历史会再次被阻断并要求处置。确定恢复？`
+                            : "恢复此备份？当前数据库会自动备份，然后应用重启。";
+                          if (window.confirm(message)) void restoreBackup(backup.name, sensitive);
                         }}
                       >
                         恢复
@@ -236,12 +327,12 @@ export function SettingsDialog() {
                         className="btn h-6 px-2 text-ui-xs text-[var(--danger)]"
                         title="永久删除"
                         onClick={() => {
-                          const message = backup.isMigration
+                          const message = backup.isMigration || backup.containsLegacyHistory
                             ? `永久删除迁移前备份 ${backup.name}？它是升级前的完整数据库副本，可能包含脱敏前的历史与凭据，删除后无法恢复。`
                             : `永久删除备份 ${backup.name}？此操作不可撤销。`;
                           if (!window.confirm(message)) return;
                           if (
-                            backup.isMigration &&
+                            (backup.isMigration || backup.containsLegacyHistory) &&
                             !window.confirm("再次确认：这是唯一的旧库回滚副本，确定永久删除？")
                           ) {
                             return;
