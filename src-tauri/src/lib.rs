@@ -5,6 +5,7 @@ mod error;
 mod http;
 mod models;
 mod paths;
+mod privacy;
 mod redact;
 mod scripts;
 mod state;
@@ -78,8 +79,11 @@ pub fn run() {
             commands::variables_apply,
             commands::settings_get,
             commands::settings_set,
+            commands::save_global_variables,
             commands::history_list,
             commands::history_add,
+            commands::legacy_history_status,
+            commands::resolve_legacy_history,
             commands::history_delete,
             commands::history_clear,
             commands::http_send,
@@ -90,6 +94,7 @@ pub fn run() {
             commands::ws_close,
             commands::script_run,
             commands::backup_create,
+            commands::backup_create_sensitive,
             commands::backup_list,
             commands::backup_delete,
             commands::backup_restore,

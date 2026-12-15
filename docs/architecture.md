@@ -25,7 +25,7 @@
 
 - Tauri 主进程持有 `AppState`（`DataPaths`、`Db`、`HttpManager`、`WsManager`、版本）。
 - HTTP 请求在 Tokio 异步任务中执行，`CancellationToken` 支持取消；响应块通过 Channel 推给前端。
-- WebSocket 每条连接一个 Tokio 任务；出站队列 256 条；库层 `max_frame_size`/`max_message_size` 4 MiB，入站每连接 1000 条 / 8 MiB，超限以 `1009` 关闭；入站事件按 200 条 / 256 KiB / 50 ms 批量推送。
+- WebSocket 每条连接一个 Tokio 任务；出站队列 256 条、每连接累计 8 MiB、单条 4 MiB；库层 `max_frame_size`/`max_message_size` 4 MiB，入站每连接 1000 条 / 8 MiB，超限以 `1009` 关闭；入站事件按 200 条 / 256 KiB / 50 ms 批量推送；握手等待可被取消 token 中断。
 - QuickJS 脚本运行在 `tauri::async_runtime::spawn_blocking` 中，因为 `rquickjs::Runtime` 不是 `Send`；每次执行新建 Runtime/Context，禁止 `require`/网络，1.5 秒中断 + 64 MB 内存上限。
 - SQLite 连接包在 `Arc<Mutex<Connection>>` 中；WAL 模式，退出时 checkpoint，更新前 `VACUUM INTO` 备份；命令层通过 `Db::blocking` 把同步操作放到 `spawn_blocking`，避免阻塞异步运行时。
 - 脚本变量持久化走 `variables_apply`：后端在同一数据库锁/事务内合并本次 delta，前端只发送 set/removed，避免并发请求用全量数组互相覆盖；Done 的应用顺序为 runtime 删除 → runtime 设置 → 环境删除 → 环境设置 → 集合 → 全局。
@@ -108,7 +108,8 @@ settings(key, value_json)
 
 - `environments.variables_json` 与 `collections.data` 中 `secret=true` 的值在落库前用 DPAPI 加密，读取时解密；集合文件夹变量同样处理。
 - 历史最多 2000 条，发送成功后写入；流式失败/取消不写入。
-- `PRAGMA user_version` 当前 v3；启动顺序迁移，v1→v2 前自动备份到 `backups/pre-v2-*.db`，v2→v3 前备份到 `backups/pre-v3-*.db`；迁移时对旧历史做原地脱敏，启动执行 `PRAGMA quick_check`。
+- `PRAGMA user_version` 当前 v4；启动顺序迁移，v1→v2 前自动备份到 `backups/pre-v2-*.db`，v2→v3 前备份到 `backups/pre-v3-*.db`；v3→v4 不自动生成敏感备份，已有历史先标记 pending 并由用户显式清空/降级/创建 `pre-v4-sensitive-*`；启动执行 `PRAGMA quick_check`。
+- 历史持久化使用独立安全快照；secret 变量解析保留来源/tag，redacted 与 metadata 档位按实际 secret 值脱敏，metadata 不含自由文本 URL/body/脚本/测试输出。
 - 示例数据用 `settings.seeded=true` 一次性初始化，删除后不复活。
 
 ## 安全
@@ -123,9 +124,9 @@ settings(key, value_json)
 
 ## 测试
 
-- Rust：`cargo test`，55 个单测覆盖 HTTP/WS 入站预算/QuickJS/DPAPI/存储迁移/脱敏/路径白名单。
-- 前端：Vitest 28 个单测覆盖 request 构建、store 变量/WS ring、cURL、变量、代码生成。
-- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 服务，验证请求/响应/WS 帧/环境变量持久化。
+- Rust：`cargo test`，86 个单测覆盖 HTTP/WS 入站与出站预算/QuickJS/DPAPI/存储迁移/脱敏/路径白名单。
+- 前端：Vitest 42 个单测覆盖 request 构建、store 变量/WS ring、cURL、变量解析/taint、代码生成。
+- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 与慢响应服务，验证请求/响应/取消/WS 帧/入站预算/握手取消/环境变量持久化/历史脱敏/变量校验。
 - 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
 - CI：`.github/workflows/ci.yml` 在 windows-latest 执行 typecheck、前端测试、构建、fmt、clippy -D warnings、Rust 测试。
 

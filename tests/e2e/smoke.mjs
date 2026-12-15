@@ -1,4 +1,5 @@
 import http from "node:http";
+import net from "node:net";
 import { WebSocketServer } from "ws";
 import { chromium } from "playwright-core";
 
@@ -27,6 +28,14 @@ const httpServer = http.createServer((req, res) => {
     req.on("close", () => clearInterval(timer));
     return;
   }
+  if (req.url?.startsWith("/headers-slow")) {
+    const timer = setTimeout(() => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("late");
+    }, 10000);
+    req.on("close", () => clearTimeout(timer));
+    return;
+  }
   res.writeHead(200, { "content-type": "application/json", "x-apilite-smoke": token });
   res.end(JSON.stringify({ smoke: token, method: req.method, url: req.url }));
 });
@@ -36,12 +45,25 @@ const httpPort = httpServer.address().port;
 const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
 await new Promise((resolve) => wss.once("listening", resolve));
 const wsPort = wss.address().port;
+const stallServer = net.createServer((socket) => {
+  socket.on("data", () => {});
+});
+await new Promise((resolve) => stallServer.listen(0, "127.0.0.1", resolve));
+const stallPort = stallServer.address().port;
 wss.on("connection", (socket) => {
   socket.send(JSON.stringify({ type: "welcome", token }));
-  socket.on("message", (data) => socket.send(JSON.stringify({ echo: data.toString() })));
+  socket.on("message", (data) => {
+    const text = data.toString();
+    if (text === "flood") {
+      for (let index = 0; index < 1005; index += 1) socket.send("x");
+      return;
+    }
+    socket.send(JSON.stringify({ echo: text }));
+  });
 });
 
 let browser;
+let failed = false;
 try {
   browser = await chromium.connectOverCDP(CDP_URL);
   const context = browser.contexts()[0];
@@ -53,6 +75,15 @@ try {
 
   const title = await page.title();
   if (!title.includes("ApiLite")) throw new Error(`Unexpected title: ${title}`);
+  await page.waitForTimeout(1200);
+  const legacyButton = page.getByRole("button", { name: /清空历史/ });
+  if (await legacyButton.isVisible().catch(() => false)) {
+    await page.evaluate(() => {
+      window.confirm = () => true;
+    });
+    await legacyButton.click();
+    await legacyButton.waitFor({ state: "hidden", timeout: 10000 });
+  }
 
   const newRequest = async (url) => {
     await page.keyboard.press("Control+t");
@@ -68,18 +99,62 @@ try {
   await newRequest(`http://127.0.0.1:${httpPort}/set-var`);
   await page.getByRole("button", { name: "Scripts", exact: true }).click();
   await page.getByLabel("启用脚本").check();
-  await page.locator(".cm-content").last().click();
-  await page.keyboard.insertText(`pm.environment.set("e2eVar", "${token}");`);
+  await page.locator(".cm-content:visible").last().click();
+  await page.keyboard.type(`pm.environment.set("e2eVar", "${token}");`, { delay: 1 });
+  await page.waitForTimeout(300);
   await page.getByRole("button", { name: "发送", exact: true }).click();
-  await page.waitForFunction((needle) => document.body.innerText.includes(needle), token, { timeout: 15000 });
-  await page.locator('button[title="管理环境"]').click();
+  await page.waitForTimeout(2000);
   await page.waitForFunction(
-    (needle) => document.body.innerText.includes("e2eVar") && document.body.innerText.includes(needle),
+    async (needle) => {
+      const environments = await window.__TAURI_INTERNALS__.invoke("environments_list");
+      return environments.some((environment) =>
+        (environment.variables ?? []).some((variable) => variable.key === "e2eVar" && variable.value === needle),
+      );
+    },
     token,
-    { timeout: 10000 },
+    { timeout: 15000 },
+  );
+  await page.locator('button[title="管理环境"]').click();
+  const envModal = page.locator("div.fixed.inset-0.z-50");
+  await envModal.waitFor({ state: "visible", timeout: 10000 });
+  await page.waitForFunction(
+    (needle) => {
+      const modal = document.querySelector("div.fixed.inset-0.z-50");
+      if (!modal) return false;
+      const names = [...modal.querySelectorAll('input[placeholder="name"]')].map((input) => input.value);
+      const values = [...modal.querySelectorAll('input[placeholder="value"]')].map((input) => input.value);
+      return names.includes("e2eVar") && values.includes(needle);
+    },
+    token,
   );
   await page.keyboard.press("Escape");
   console.log("Variable persistence smoke: ok");
+
+  await page.locator('button[title="管理环境"]').click();
+  const modal = page.locator("div.fixed.inset-0.z-50");
+  await modal.getByRole("button", { name: "添加变量" }).click();
+  await modal.locator('input[placeholder="name"]').last().fill("baseUrl");
+  await modal.getByText("变量名重复：baseUrl").waitFor({ state: "visible", timeout: 10000 });
+  await page.keyboard.press("Escape");
+  console.log("Variable validation smoke: ok");
+
+  const redactSecret = `redact-${token}`;
+  await newRequest(`http://127.0.0.1:${httpPort}/redact?api_key=${redactSecret}`);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.waitForFunction((needle) => document.body.innerText.includes(needle), token, { timeout: 15000 });
+  const historyUrl = await page.evaluate(async () => {
+    const rows = await window.__TAURI_INTERNALS__.invoke("history_list", {
+      limit: 10,
+      offset: 0,
+      query: null,
+    });
+    const row = rows.find((item) => String(item.request?.url ?? item.url ?? "").includes("/redact"));
+    return row?.request?.url ?? row?.url ?? "";
+  });
+  if (historyUrl.includes(redactSecret) || !historyUrl.includes("REDACTED")) {
+    throw new Error(`History URL was not redacted: ${historyUrl}`);
+  }
+  console.log("History redaction smoke: ok");
 
   await newRequest(`http://127.0.0.1:${httpPort}/sse`);
   await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -94,6 +169,16 @@ try {
   await page.waitForFunction(() => /请求已取消|已取消/.test(document.body.innerText), undefined, { timeout: 15000 });
   console.log("Cancel smoke: ok");
 
+  await newRequest(`http://127.0.0.1:${httpPort}/headers-slow`);
+  const startedAt = Date.now();
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const headerCancel = page.getByRole("button", { name: "取消", exact: true });
+  await headerCancel.waitFor({ state: "visible", timeout: 10000 });
+  await headerCancel.click();
+  await page.waitForFunction(() => /请求已取消|已取消/.test(document.body.innerText), undefined, { timeout: 15000 });
+  if (Date.now() - startedAt > 5000) throw new Error("Cancelling headers took too long");
+  console.log("Header cancel smoke: ok");
+
   await page.locator('button[title="WebSocket 调试"]').click();
   await page.locator('input[placeholder="wss://example.com/socket"]').fill(`ws://127.0.0.1:${wsPort}/ws`);
   await page.getByRole("button", { name: "连接", exact: true }).click();
@@ -103,12 +188,28 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("hello-smoke"), undefined, { timeout: 15000 });
   console.log("WebSocket smoke: ok");
 
+  await page.locator('textarea[placeholder*="消息内容"]').fill("flood");
+  await page.getByRole("button", { name: "发送", exact: true }).last().click();
+  await page.waitForFunction(() => document.body.innerText.includes("入站预算超限"), undefined, { timeout: 15000 });
+  console.log("WebSocket budget smoke: ok");
+
+  await page.locator('input[placeholder="wss://example.com/socket"]').fill(`ws://127.0.0.1:${stallPort}/ws`);
+  await page.getByRole("button", { name: "连接", exact: true }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("连接中"), undefined, { timeout: 5000 });
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("未连接"), undefined, { timeout: 10000 });
+  console.log("WebSocket handshake cancel smoke: ok");
+
   await page.screenshot({ path: "shots/e2e-smoke.png", fullPage: false });
   console.log("E2E_OK");
+} catch (error) {
+  failed = true;
+  console.error("E2E_FAILED", error);
 } finally {
   await browser?.close();
   for (const client of wss.clients) client.terminate();
   await new Promise((resolve) => wss.close(resolve));
+  await new Promise((resolve) => stallServer.close(resolve));
   await new Promise((resolve) => httpServer.close(resolve));
-  process.exit(process.exitCode ?? 0);
+  process.exit(failed ? 1 : 0);
 }

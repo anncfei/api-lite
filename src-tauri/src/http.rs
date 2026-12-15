@@ -497,23 +497,26 @@ fn apply_scripted_variables(
     true
 }
 
-fn apply_script_request(args: &mut SendArgs, outcome: &ScriptOutcome) -> AppResult<()> {
+fn apply_script_request(args: &mut SendArgs, outcome: &ScriptOutcome) -> AppResult<bool> {
     if outcome.error.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let Some(updated) = outcome.request.as_ref() else {
-        return Ok(());
+        return Ok(false);
     };
+    let mut changed = false;
     if let Some(method) = updated.get("method").and_then(|v| v.as_str()) {
         if !method.trim().is_empty() {
             args.method = method.to_string();
             args.request_snapshot["method"] = serde_json::json!(method);
+            changed = true;
         }
     }
     if let Some(url) = updated.get("url").and_then(|v| v.as_str()) {
         if !url.trim().is_empty() {
             args.url = url.to_string();
             args.request_snapshot["url"] = serde_json::json!(url);
+            changed = true;
         }
     }
     if let Some(headers) = updated.get("headers").and_then(|v| v.as_array()) {
@@ -544,6 +547,7 @@ fn apply_script_request(args: &mut SendArgs, outcome: &ScriptOutcome) -> AppResu
                 "enabled": true
             }))
             .collect::<Vec<_>>());
+        changed = true;
     }
     if let Some(body) = updated.get("body").filter(|value| !value.is_null()) {
         let parsed: BodySpec = serde_json::from_value(body.clone())
@@ -568,8 +572,9 @@ fn apply_script_request(args: &mut SendArgs, outcome: &ScriptOutcome) -> AppResu
         }
         args.body = parsed;
         args.request_snapshot["body"] = body.clone();
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 async fn send_failure(
@@ -602,13 +607,15 @@ pub async fn execute(
     let mut collection_delta = VarDelta::default();
     let mut global_delta = VarDelta::default();
     let mut warnings: Vec<String> = Vec::new();
+    let mut script_secret_read = false;
+    let mut script_request_changed = false;
     if tokio::fs::metadata(&temp_path).await.is_ok() {
         let _ = tokio::fs::remove_file(&temp_path).await;
     }
 
     if let Some(scripts) = args.scripts.clone() {
         if scripts.enabled && !scripts.pre_request.trim().is_empty() {
-            let outcome = scripts::execute(
+            let outcome = scripts::execute_with_secrets(
                 "pre",
                 &scripts.pre_request,
                 &args.request_snapshot,
@@ -617,6 +624,7 @@ pub async fn execute(
                 &args.env_vars,
                 &args.collection_vars,
                 &args.global_vars,
+                &args.secret_values,
             );
             if let Some(err) = outcome.error.as_ref() {
                 let _ = channel.send(HttpEvent::Error {
@@ -625,12 +633,18 @@ pub async fn execute(
                 });
                 return Ok(());
             }
-            if let Err(err) = apply_script_request(&mut args, &outcome) {
-                let _ = channel.send(HttpEvent::Error {
-                    message: format!("预请求脚本错误: {err}"),
-                    cancelled: false,
-                });
-                return Ok(());
+            if outcome.secret_read {
+                script_secret_read = true;
+            }
+            match apply_script_request(&mut args, &outcome) {
+                Ok(changed) => script_request_changed = changed,
+                Err(err) => {
+                    let _ = channel.send(HttpEvent::Error {
+                        message: format!("预请求脚本错误: {err}"),
+                        cancelled: false,
+                    });
+                    return Ok(());
+                }
             }
             apply_scripted_variables(
                 &outcome,
@@ -662,14 +676,23 @@ pub async fn execute(
         request = request.body(body);
     }
 
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(err) => {
-            let _ = channel.send(HttpEvent::Error {
-                message: format!("请求失败: {err}"),
-                cancelled: token.is_cancelled(),
-            });
+    let response = tokio::select! {
+        _ = token.cancelled() => {
+            send_failure(&channel, manager, &temp_path, "请求已取消", true).await;
             return Ok(());
+        }
+        result = request.send() => match result {
+            Ok(response) => response,
+            Err(err) => {
+                send_failure(
+                    &channel,
+                    manager,
+                    &temp_path,
+                    format!("请求失败: {err}"),
+                    token.is_cancelled(),
+                ).await;
+                return Ok(());
+            }
         }
     };
 
@@ -814,7 +837,7 @@ pub async fn execute(
                 "text": text,
                 "json": json_body,
             });
-            let outcome = scripts::execute(
+            let outcome = scripts::execute_with_secrets(
                 "test",
                 &scripts.tests,
                 &args.request_snapshot,
@@ -823,8 +846,12 @@ pub async fn execute(
                 &args.env_vars,
                 &args.collection_vars,
                 &args.global_vars,
+                &args.secret_values,
             );
             tests = outcome.tests.clone();
+            if outcome.secret_read {
+                script_secret_read = true;
+            }
             if let Some(err) = outcome.error.as_ref() {
                 tests.push(TestResult {
                     name: "脚本执行".to_string(),
@@ -850,6 +877,23 @@ pub async fn execute(
     let mut history_error: Option<String> = None;
     let history_id = if args.save_history {
         let preview_text = decode_preview(&preview, &content_type);
+        let history_request = if script_secret_read {
+            args.safe_request.clone().unwrap_or_else(|| {
+                serde_json::json!({
+                    "id": args.id,
+                    "method": method.to_string(),
+                    "url": crate::redact::origin_path_url(&args.url),
+                    "headers": [],
+                    "body": { "mode": "none" },
+                })
+            })
+        } else if script_request_changed {
+            args.request_snapshot.clone()
+        } else {
+            args.safe_request
+                .clone()
+                .unwrap_or_else(|| args.request_snapshot.clone())
+        };
         let history = serde_json::json!({
             "name": args.request_snapshot.get("name").and_then(|v| v.as_str()).unwrap_or("请求"),
             "method": method.to_string(),
@@ -859,7 +903,7 @@ pub async fn execute(
             "durationMs": started.elapsed().as_millis() as u64,
             "size": total,
             "contentType": content_type,
-            "request": args.request_snapshot,
+            "request": history_request,
             "response": {
                 "headers": response_headers,
                 "bodyPreview": preview_text.chars().take(12000).collect::<String>(),
@@ -867,7 +911,11 @@ pub async fn execute(
             "tests": tests.clone(),
         });
         let level = args.history_detail_level.clone();
-        match db.blocking(move |db| db.history_add(history, &level)).await {
+        let secrets = args.secret_values.clone();
+        match db
+            .blocking(move |db| db.history_add(history, &level, &secrets))
+            .await
+        {
             Ok(id) => Some(id),
             Err(err) => {
                 let message = format!("历史记录写入失败: {err}");
@@ -906,6 +954,20 @@ pub async fn execute(
         warnings,
         history_error,
         environment_id: args.environment_id,
+        variable_secret_updates: {
+            if script_secret_read {
+                let mut keys: Vec<String> = Vec::new();
+                keys.extend(variables_delta.set.keys().cloned());
+                keys.extend(env_delta.set.keys().cloned());
+                keys.extend(collection_delta.set.keys().cloned());
+                keys.extend(global_delta.set.keys().cloned());
+                keys.sort();
+                keys.dedup();
+                keys
+            } else {
+                Vec::new()
+            }
+        },
     });
     Ok(())
 }
@@ -1025,6 +1087,7 @@ mod tests {
             removed_global_vars: Vec::new(),
             warnings: Vec::new(),
             error: None,
+            secret_read: false,
         }
     }
 
@@ -1219,5 +1282,67 @@ mod tests {
             Some("quoted")
         );
         assert!(multipart_boundary("multipart/form-data").is_none());
+    }
+
+    #[test]
+    fn apply_scripted_variables_merges_successful_sets_and_removals() {
+        let mut args = script_args();
+        let mut variables = VarDelta::default();
+        let mut env = VarDelta::default();
+        let mut collection = VarDelta::default();
+        let mut globals = VarDelta::default();
+        let mut outcome = script_outcome(serde_json::json!({}));
+        outcome.env_vars.insert("new".to_string(), "1".to_string());
+        outcome.removed_global_vars = vec!["tenant".to_string()];
+        outcome
+            .variables
+            .insert("runtime".to_string(), "r".to_string());
+        assert!(apply_scripted_variables(
+            &outcome,
+            &mut variables,
+            &mut env,
+            &mut collection,
+            &mut globals,
+            &mut args,
+        ));
+        assert_eq!(env.set.get("new").map(String::as_str), Some("1"));
+        assert_eq!(args.env_vars.get("new").map(String::as_str), Some("1"));
+        assert!(globals.removed.contains("tenant"));
+        assert_eq!(args.variables.get("runtime").map(String::as_str), Some("r"));
+    }
+
+    #[test]
+    fn apply_script_request_ignores_empty_fields_and_failed_outcomes() {
+        let mut args = script_args();
+        let mut outcome = script_outcome(serde_json::json!({
+            "method": "  ",
+            "url": "",
+            "headers": [{"key": "X-Keep", "value": "yes", "enabled": true}]
+        }));
+        apply_script_request(&mut args, &outcome).unwrap();
+        assert_eq!(args.method, "GET");
+        assert_eq!(args.url, "https://example.com/old");
+        assert!(args.headers.iter().any(|pair| pair.key == "X-Keep"));
+
+        outcome.error = Some("boom".to_string());
+        let before = args.method.clone();
+        let mut failed = script_outcome(serde_json::json!({"method": "DELETE"}));
+        failed.error = Some("boom".to_string());
+        assert!(!apply_script_request(&mut args, &failed).unwrap());
+        assert_eq!(args.method, before);
+    }
+
+    #[test]
+    fn var_delta_apply_removes_keys_only_when_absent_from_set() {
+        let mut scope = HashMap::from([("a".to_string(), "1".to_string())]);
+        let mut delta = VarDelta::default();
+        delta.merge(&HashMap::new(), &["a".to_string()]);
+        delta.apply_to(&mut scope);
+        assert!(!scope.contains_key("a"));
+        let mut delta = VarDelta::default();
+        delta.merge(&HashMap::from([("a".to_string(), "2".to_string())]), &[]);
+        delta.merge(&HashMap::new(), &["a".to_string()]);
+        assert!(!delta.set.contains_key("a"));
+        assert!(delta.removed.contains("a"));
     }
 }

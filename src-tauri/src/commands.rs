@@ -113,12 +113,16 @@ pub async fn variables_apply(
     id: Option<String>,
     set: HashMap<String, String>,
     removed: Vec<String>,
+    secret_updates: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
     let db = state.db.clone();
-    db.blocking(move |db| db.variables_apply(&scope, id.as_deref(), &set, &removed))
-        .await
-        .map_err(err_string)
+    let secret_updates = secret_updates.unwrap_or_default();
+    db.blocking(move |db| {
+        db.variables_apply(&scope, id.as_deref(), &set, &removed, &secret_updates)
+    })
+    .await
+    .map_err(err_string)
 }
 
 #[tauri::command]
@@ -133,6 +137,18 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<Value, String> {
 pub async fn settings_set(patch: Value, state: State<'_, AppState>) -> Result<Value, String> {
     let db = state.db.clone();
     db.blocking(move |db| db.settings_set(&patch))
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn save_global_variables(
+    variables: Value,
+    expected_revision: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.global_variables_save(variables, expected_revision))
         .await
         .map_err(err_string)
 }
@@ -160,7 +176,26 @@ pub async fn history_list(
 #[tauri::command]
 pub async fn history_add(data: Value, state: State<'_, AppState>) -> Result<String, String> {
     let db = state.db.clone();
-    db.blocking(move |db| db.history_add(data, "redacted"))
+    db.blocking(move |db| db.history_add(data, "redacted", &[]))
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn legacy_history_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    db.blocking(|db| db.legacy_history_status())
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn resolve_legacy_history(
+    action: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    db.blocking(move |db| db.resolve_legacy_history(&action))
         .await
         .map_err(err_string)
 }
@@ -218,8 +253,9 @@ pub async fn ws_connect(
 ) -> Result<(), String> {
     let token = CancellationToken::new();
     let manager = state.ws.clone();
+    let (receiver, queued) = manager.begin(&args.id, &token);
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = ws::connect(args, channel, manager, token).await {
+        if let Err(err) = ws::connect(args, channel, manager, token, receiver, queued).await {
             log::warn!("websocket ended with error: {err}");
         }
     });
@@ -287,6 +323,20 @@ pub async fn backup_create(state: State<'_, AppState>) -> Result<Value, String> 
 }
 
 #[tauri::command]
+pub async fn backup_create_sensitive(state: State<'_, AppState>) -> Result<Value, String> {
+    let db = state.db.clone();
+    let dir = state.paths.backups_dir.clone();
+    let path = db
+        .blocking(move |db| db.backup_sensitive(&dir))
+        .await
+        .map_err(err_string)?;
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "name": path.file_name().and_then(|v| v.to_str()).unwrap_or(""),
+    }))
+}
+
+#[tauri::command]
 pub fn backup_list(state: State<'_, AppState>) -> Result<Value, String> {
     Db::list_backups(&state.paths.backups_dir)
         .map(Value::Array)
@@ -300,8 +350,24 @@ pub fn backup_delete(name: String, state: State<'_, AppState>) -> Result<(), Str
 }
 
 #[tauri::command]
-pub async fn backup_restore(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn backup_restore(
+    name: String,
+    acknowledge_legacy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let path = state.paths.backup_file(&name).map_err(err_string)?;
+    let inspection = crate::db::inspect_backup_file(&path);
+    if inspection
+        .get("containsLegacyHistory")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && !acknowledge_legacy.unwrap_or(false)
+    {
+        return Err(
+            "RESTORE_LEGACY_CONFIRM: 该备份包含旧版历史记录，可能含明文秘密，需要显式确认"
+                .to_string(),
+        );
+    }
     let db = state.db.clone();
     let paths = state.paths.clone();
     db.blocking(move |db| db.schedule_restore(&paths, &path))

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Save, Trash2 } from "lucide-react";
+import { Plus, Save } from "lucide-react";
 import { toast } from "sonner";
 import { useAppStore } from "../store";
 import { backend, errorMessage } from "../lib/ipc";
 import type { Environment, EnvironmentVariable } from "../types";
 import { uid } from "../lib/utils";
+import { validateVariables } from "../lib/variables";
 import { Modal } from "./Modal";
+import { VariablesEditor } from "./VariablesEditor";
 
 export function EnvironmentDialog() {
   const open = useAppStore((state) => state.envOpen);
@@ -28,6 +30,7 @@ export function EnvironmentDialog() {
   }, [open, environments, activeId]);
 
   const selected = useMemo(() => environments.find((item) => item.id === selectedId), [environments, selectedId]);
+  const variableError = draft ? validateVariables(draft.variables) : null;
 
   const choose = (environment: Environment) => {
     setSelectedId(environment.id);
@@ -46,9 +49,14 @@ export function EnvironmentDialog() {
       toast.error("环境名称不能为空");
       return;
     }
+    if (variableError) {
+      toast.error(variableError);
+      return;
+    }
     setBusy(true);
     try {
-      await saveEnvironment({ ...draft, id: draft.id ?? "" });
+      const savedOk = await saveEnvironment({ ...draft, id: draft.id ?? "" });
+      if (!savedOk) return;
       const latest = useAppStore.getState().environments;
       const saved = latest.find((item) => item.name === draft.name) ?? latest[latest.length - 1];
       if (saved) {
@@ -68,11 +76,6 @@ export function EnvironmentDialog() {
     await deleteEnvironment(draft.id);
     setDraft(null);
     setSelectedId(null);
-  };
-
-  const updateVariable = (index: number, patch: Partial<EnvironmentVariable>) => {
-    if (!draft) return;
-    setDraft({ ...draft, variables: draft.variables.map((item, current) => (current === index ? { ...item, ...patch } : item)) });
   };
 
   if (!open) return null;
@@ -113,28 +116,13 @@ export function EnvironmentDialog() {
                 {selected ? <span className="text-ui-xs text-[var(--text-faint)]">{selected.variables.length} 个变量</span> : null}
               </div>
 
-              <div className="min-h-0 flex-1 overflow-auto scroll-thin rounded-lg border border-[var(--border)]">
-                <div className="grid grid-cols-[26px_minmax(0,1fr)_minmax(0,1.4fr)_54px_auto] gap-1 border-b border-[var(--border)] bg-[var(--panel-2)] px-2 py-1.5 text-ui-xs font-medium text-[var(--text-faint)]">
-                  <span />
-                  <span>变量</span>
-                  <span>值</span>
-                  <span>加密</span>
-                  <span />
-                </div>
-                {draft.variables.map((variable, index) => (
-                  <div key={variable.id ?? `${index}-${variable.key}`} className="grid grid-cols-[26px_minmax(0,1fr)_minmax(0,1.4fr)_54px_auto] items-center gap-1 border-b border-[var(--border)]/60 px-2 py-1">
-                    <input type="checkbox" className="h-3.5 w-3.5 accent-[var(--accent)]" checked={variable.enabled} onChange={(event) => updateVariable(index, { enabled: event.target.checked })} />
-                    <input className="h-7 min-w-0 bg-transparent px-1 font-mono text-ui-sm outline-none" value={variable.key} onChange={(event) => updateVariable(index, { key: event.target.value })} placeholder="baseUrl" />
-                    <input className="h-7 min-w-0 bg-transparent px-1 font-mono text-ui-sm outline-none" type={variable.secret ? "password" : "text"} value={variable.value} onChange={(event) => updateVariable(index, { value: event.target.value })} placeholder="{{value}}" />
-                    <input type="checkbox" className="h-3.5 w-3.5 accent-[var(--accent)]" checked={Boolean(variable.secret)} onChange={(event) => updateVariable(index, { secret: event.target.checked })} />
-                    <button className="icon-btn h-6 w-6" onClick={() => setDraft({ ...draft, variables: draft.variables.filter((_, current) => current !== index) })}>
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-                <button className="flex h-8 w-full items-center gap-1.5 px-3 text-left text-ui-sm text-[var(--text-soft)] hover:bg-[var(--panel-2)]" onClick={() => setDraft({ ...draft, variables: [...draft.variables, { id: uid("env"), key: "", value: "", enabled: true, secret: false }] })}>
-                  <Plus size={12} /> 添加变量
-                </button>
+              <div className="min-h-0 flex-1 overflow-auto scroll-thin">
+                <VariablesEditor
+                  variables={draft.variables}
+                  onChange={(variables) => setDraft({ ...draft, variables })}
+                  emptyHint="还没有变量，添加一个或创建新环境。"
+                />
+                <div className="mt-2 text-ui-xs text-[var(--text-faint)]">变量优先级：运行时 &gt; 环境 &gt; 集合 &gt; 全局；标记为加密的变量在历史中会被脱敏。</div>
               </div>
 
               <div className="mt-3 flex items-center justify-between">
@@ -143,7 +131,7 @@ export function EnvironmentDialog() {
                 </button>
                 <div className="flex gap-2">
                   <button className="btn btn-outline h-7" onClick={() => setOpen(false)}>关闭</button>
-                  <button className="btn btn-primary h-7" onClick={save} disabled={busy}>
+                  <button className="btn btn-primary h-7" onClick={save} disabled={busy || Boolean(variableError)}>
                     <Save size={12} /> 保存
                   </button>
                 </div>

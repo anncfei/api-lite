@@ -87,3 +87,10 @@ variables_apply(scope, id, set: Record<string,string>, removed: string[]) -> boo
 - 需要 `ScriptOutcome`、`HttpEvent::Done`、`src/types.ts` 同时增加 `removed*` 与 `warnings` 字段。
 - 需要为 `pm.environment.set`、`pm.collectionVariables.set`、`pm.globals.set`、`unset`、无 active 环境降级、Error 不持久化编写回归测试。
 - 旧脚本如果依赖“变量不持久化”，升级后行为会改变；CHANGELOG 必须写明。
+
+### v0.2.5：名称校验与 save 修订号
+
+- enabled 变量名必须非空且在环境/集合/全局内唯一；disabled 重复允许。编辑器与后端保存命令都执行校验，后端是最终边界。
+- 环境、集合、全局变量保存携带修订号；保存时修订号不一致返回冲突，不覆盖其他窗口的修改。`variables_apply` 仍按 delta 原子合并。
+- 脚本写回的 secret 标记来自前端保存的 secret 集合/变量来源；仅新创建且名称未标记 secret 的变量保持普通变量。Done 中的 `variable_secret_updates` 供前端维护本地 secret 标记。
+- secret 变量解析保留 taint 元数据，`safeRequest` 使用实际 secret 值做历史脱敏，运行时请求仍发送真实值。

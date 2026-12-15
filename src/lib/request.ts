@@ -10,7 +10,9 @@ import type {
   FormField,
 } from "../types";
 import { bytesToBase64 } from "./utils";
-import { resolveVariables, type VariableScopes } from "./variables";
+import { resolveVariables, resolveVariablesWithMeta, type VariableScopes } from "./variables";
+
+const REDACTED = "[REDACTED]";
 
 export const DEFAULT_REQUEST_SETTINGS = {
   timeoutMs: 30000,
@@ -69,26 +71,98 @@ export function collectVariables(
   environment: Environment | undefined,
   globals: unknown,
   runtime: Record<string, string> = {},
+  runtimeSecrets: Record<string, boolean> = {},
 ): VariableScopes {
   const globalMap: Record<string, string> = {};
+  const secret: Record<string, boolean> = {};
   if (Array.isArray(globals)) {
     for (const item of globals as KeyValue[]) {
-      if (item.enabled !== false && item.key) globalMap[item.key] = item.value;
+      if (item.enabled !== false && item.key) {
+        globalMap[item.key] = item.value;
+        secret[item.key] = item.secret === true;
+      }
     }
   } else if (globals && typeof globals === "object") {
     for (const [key, value] of Object.entries(globals as Record<string, unknown>)) {
       globalMap[key] = String(value ?? "");
+      secret[key] = false;
     }
   }
   const envMap: Record<string, string> = {};
   for (const item of environment?.variables ?? []) {
-    if (item.enabled !== false && item.key) envMap[item.key] = item.value;
+    if (item.enabled !== false && item.key) {
+      envMap[item.key] = item.value;
+      secret[item.key] = item.secret === true;
+    }
   }
   const collectionMap: Record<string, string> = {};
   for (const item of collection?.variables ?? []) {
-    if (item.enabled !== false && item.key) collectionMap[item.key] = item.value;
+    if (item.enabled !== false && item.key) {
+      collectionMap[item.key] = item.value;
+      secret[item.key] = item.secret === true;
+    }
   }
-  return { runtime, env: envMap, collection: collectionMap, globals: globalMap };
+  for (const key of Object.keys(runtime)) secret[key] = runtimeSecrets[key] === true;
+  return { runtime, env: envMap, collection: collectionMap, globals: globalMap, secret };
+}
+
+function secretValuesFromScopes(scopes: VariableScopes): string[] {
+  const values = new Set<string>();
+  for (const [key, isSecret] of Object.entries(scopes.secret ?? {})) {
+    if (!isSecret) continue;
+    const value = scopes.env?.[key] ?? scopes.collection?.[key] ?? scopes.globals?.[key] ?? scopes.runtime?.[key] ?? "";
+    if (value) values.add(value);
+  }
+  return [...values];
+}
+
+function authSecretValues(auth: AuthConfig | undefined, scopes: VariableScopes): string[] {
+  if (!auth || auth.type === "none") return [];
+  const values: string[] = [];
+  if (auth.type === "basic") {
+    const username = resolveVariables(auth.username ?? "", scopes);
+    const password = resolveVariables(auth.password ?? "", scopes);
+    if (password) values.push(password);
+    const raw = `${username}:${password}`;
+    if (raw && (username || password)) values.push(raw);
+    values.push(bytesToBase64(new TextEncoder().encode(raw)));
+  } else if (auth.type === "bearer") {
+    const token = resolveVariables(auth.token ?? "", scopes);
+    if (token) values.push(token);
+  } else if (auth.type === "apikey") {
+    const value = resolveVariables(auth.value ?? "", scopes);
+    if (value) values.push(value);
+  } else if (auth.type === "oauth2") {
+    const secret = resolveVariables(auth.clientSecret ?? "", scopes);
+    if (secret) values.push(secret);
+  }
+  return values;
+}
+
+function scrubValue(value: string | undefined | null, secrets: string[]): string | undefined {
+  if (value == null) return value as undefined;
+  let next = value;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    next = next.split(secret).join(REDACTED);
+    const encoded = encodeURIComponent(secret);
+    if (encoded !== secret) next = next.split(encoded).join(REDACTED);
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    if (escaped !== secret) next = next.split(escaped).join(REDACTED);
+  }
+  return next;
+}
+
+function appendQueryPair(url: string, key: string, value: string): string {
+  const hashIndex = url.indexOf("#");
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const separator = base.includes("?")
+    ? base.endsWith("?") || base.endsWith("&")
+      ? ""
+      : "&"
+    : "?";
+  return `${base}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}${hash}`;
 }
 
 export function appendQueryParams(url: string, params: KeyValue[], scopes: VariableScopes): string {
@@ -134,11 +208,10 @@ function applyAuth(
     addHeader("Authorization", `Bearer ${resolveVariables(auth.token ?? "", scopes)}`);
   } else if (auth.type === "apikey") {
     const key = resolveVariables(auth.key ?? "", scopes);
-    const value = resolveVariables(auth.value ?? "", scopes);
+      const value = resolveVariables(auth.value ?? "", scopes);
     if (key) {
       if (auth.addTo === "query") {
-        const separator = url.includes("?") ? "&" : "?";
-        url = `${url}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+        url = appendQueryPair(url, key, value);
       } else {
         addHeader(key, value);
       }
@@ -247,10 +320,17 @@ export function buildSendArgs(
     globals?: unknown;
     globalSettings?: SettingsMap;
     runtime?: Record<string, string>;
+    runtimeSecrets?: Record<string, boolean>;
     saveHistory?: boolean;
   } = {},
 ): SendArgs {
-  const scopes = collectVariables(options.collection, options.environment, options.globals, options.runtime);
+  const scopes = collectVariables(
+    options.collection,
+    options.environment,
+    options.globals,
+    options.runtime,
+    options.runtimeSecrets,
+  );
   let baseUrl = appendQueryParams(resolveVariables(request.url, scopes), request.params, scopes);
   let headers: KeyValue[] = enabledPairs(request.headers).map((item) => ({
     ...item,
@@ -262,6 +342,12 @@ export function buildSendArgs(
   baseUrl = authResult.url;
   const built = buildBody(request, scopes, headers);
   headers = built.headers;
+  const secretValues = [
+    ...new Set([
+      ...secretValuesFromScopes(scopes),
+      ...authSecretValues(request.auth, scopes),
+    ]),
+  ].filter(Boolean);
   const settings = {
     ...DEFAULT_REQUEST_SETTINGS,
     ...request.settings,
@@ -282,6 +368,55 @@ export function buildSendArgs(
     params: [],
     headers: headers.map((item) => ({ ...item })),
     body: built.body,
+  };
+  const resolvedUrlMeta = resolveVariablesWithMeta(request.url, scopes);
+  const urlHasSecret =
+    resolvedUrlMeta.tainted || secretValues.some((value) => baseUrl.includes(value) || baseUrl.includes(encodeURIComponent(value)));
+  const safeUrl = urlHasSecret ? REDACTED : scrubValue(baseUrl, secretValues) ?? REDACTED;
+  const sensitiveHeader = /authorization|cookie|token|secret|api[-_]?key|signature|^sig$/i;
+  const safeHeaders = headers.map((item) => ({
+    key: sensitiveHeader.test(item.key) ? item.key : scrubValue(item.key, secretValues) ?? REDACTED,
+    value: sensitiveHeader.test(item.key) || secretValues.some((value) => item.value.includes(value))
+      ? REDACTED
+      : scrubValue(item.value, secretValues) ?? REDACTED,
+    enabled: true,
+  }));
+  const bodyMeta = request.body ?? emptyBody();
+  const bodyFieldTainted = (value: string | undefined): boolean => resolveVariablesWithMeta(value ?? "", scopes).tainted;
+  const bodyTainted =
+    bodyFieldTainted(bodyMeta.content) ||
+    bodyFieldTainted(bodyMeta.query) ||
+    bodyFieldTainted(bodyMeta.variables) ||
+    bodyFieldTainted(bodyMeta.path) ||
+    (bodyMeta.fields ?? []).some((item) => bodyFieldTainted(item.key) || bodyFieldTainted(item.value)) ||
+    (bodyMeta.form ?? []).some((item) => bodyFieldTainted(item.key) || bodyFieldTainted(item.value));
+  const safeBody = {
+    ...built.body,
+    content: bodyTainted
+      ? REDACTED
+      : scrubValue(built.body.content, secretValues) ?? "",
+    query: bodyTainted ? REDACTED : scrubValue(built.body.query, secretValues) ?? "",
+    variables: bodyTainted ? REDACTED : scrubValue(built.body.variables, secretValues) ?? "",
+    path: bodyTainted ? REDACTED : scrubValue(built.body.path, secretValues) ?? "",
+    fields: (built.body.fields ?? []).map((item) => ({
+      ...item,
+      key: scrubValue(item.key, secretValues) ?? "",
+      value: bodyTainted || secretValues.some((value) => item.value.includes(value)) ? REDACTED : scrubValue(item.value, secretValues) ?? "",
+    })),
+    form: (built.body.form ?? []).map((item) => ({
+      ...item,
+      key: scrubValue(item.key, secretValues) ?? "",
+      value: bodyTainted || secretValues.some((value) => item.value.includes(value)) ? REDACTED : scrubValue(item.value, secretValues) ?? "",
+    })),
+  };
+  const safeRequest: RequestDoc = {
+    ...request,
+    url: safeUrl,
+    params: [],
+    headers: safeHeaders,
+    body: safeBody,
+    auth: defaultAuth(),
+    scripts: { preRequest: "", tests: "", enabled: false },
   };
   const envVars: Record<string, string> = {};
   for (const item of options.environment?.variables ?? []) {
@@ -328,6 +463,8 @@ export function buildSendArgs(
     saveHistory: options.saveHistory ?? true,
     historyDetailLevel:
       options.globalSettings?.historyDetailLevel === "metadata" ? "metadata" : "redacted",
+    secretValues,
+    safeRequest,
   };
 }
 

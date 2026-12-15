@@ -155,6 +155,14 @@ pub struct SendArgs {
     pub global_vars: HashMap<String, String>,
     #[serde(default)]
     pub environment_id: Option<String>,
+    /// Values derived from user-marked secret variables and authentication.
+    /// They are never persisted themselves; history is scrubbed against them.
+    #[serde(default)]
+    pub secret_values: Vec<String>,
+    /// Request snapshot already scrubbed on the client. The backend still
+    /// applies its own redaction as the authoritative final pass.
+    #[serde(default)]
+    pub safe_request: Option<serde_json::Value>,
     #[serde(default)]
     pub request_snapshot: serde_json::Value,
     #[serde(default = "default_true")]
@@ -176,7 +184,11 @@ pub struct TestResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 #[allow(clippy::large_enum_variant)]
 pub enum HttpEvent {
     Started {
@@ -209,6 +221,8 @@ pub enum HttpEvent {
         warnings: Vec<String>,
         history_error: Option<String>,
         environment_id: Option<String>,
+        #[serde(default)]
+        variable_secret_updates: Vec<String>,
     },
     Error {
         message: String,
@@ -227,7 +241,11 @@ pub struct WsMessageData {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum WsEvent {
     Connecting,
     Connected {
@@ -264,6 +282,8 @@ pub struct ScriptOutcome {
     pub removed_global_vars: Vec<String>,
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub secret_read: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -295,4 +315,40 @@ pub struct ScriptRunArgs {
     pub collection_vars: HashMap<String, String>,
     #[serde(default)]
     pub global_vars: HashMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_event_done_serializes_fields_as_camel_case() {
+        let event = HttpEvent::Done {
+            duration_ms: 12,
+            size: 42,
+            truncated: false,
+            temp_path: None,
+            history_id: Some("history-1".into()),
+            tests: Vec::new(),
+            variables: HashMap::new(),
+            env_vars: HashMap::from([("token".into(), "abc".into())]),
+            collection_vars: HashMap::new(),
+            global_vars: HashMap::new(),
+            removed_variables: Vec::new(),
+            removed_env_vars: Vec::new(),
+            removed_collection_vars: Vec::new(),
+            removed_global_vars: Vec::new(),
+            warnings: Vec::new(),
+            history_error: None,
+            environment_id: Some("env-1".into()),
+            variable_secret_updates: vec!["token".into()],
+        };
+        let value = serde_json::to_value(event).unwrap();
+        assert!(value.get("durationMs").is_some());
+        assert!(value.get("historyId").is_some());
+        assert_eq!(value["envVars"]["token"], "abc");
+        assert_eq!(value["environmentId"], "env-1");
+        assert_eq!(value["variableSecretUpdates"][0], "token");
+        assert!(value.get("env_vars").is_none());
+    }
 }

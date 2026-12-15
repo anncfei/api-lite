@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.5] - 2026-12-15
+
+历史秘密脱敏与资源边界补丁：secret 来源感知、v3 历史显式处置、WebSocket 出站预算与取消/一致性补强。
+
+- secret 变量解析改为带来源/taint 的元数据；请求仍发送解析后的真实值，历史改用独立安全快照，按实际 secret 值脱敏 URL、任意 header 与结构化 body，metadata 档位不再保存自由文本。
+- `redact_url` 补齐 URL userinfo、fragment 与查询参数保留；query-auth 兼容已有 query/fragment 与 Azure SAS `sig`；敏感键匹配补充 `passwordHash` 等厂商别名。
+- 数据库升级到 `user_version=4`：已有 v3 历史先标记 pending、不自动复制敏感备份，也不在未确认时清理；首启弹窗提供“清空历史 / 降级为元数据”或显式创建 `pre-v4-sensitive-*.db` 敏感备份。
+- 备份列表标记迁移/敏感/含旧历史备份；敏感备份恢复需显式确认；普通自动轮转只处理 `apilite-*`。
+- 变量名在环境/集合/全局保存与前端编辑器中校验：enabled 变量名非空且唯一，disabled 重复允许；环境、集合、全局变量保存加入修订号冲突检测。
+- WebSocket 出站增加每连接累计 8 MiB 字节预算与 4 MiB 单条上限；连接中可直接“断开”取消握手；HTTP 响应头等待与 WS 握手取消均返回唯一终态。
+- HTTP/WS 事件字段统一按 camelCase 序列化，修复 Done 中 `envVars`、`environmentId`、`historyId` 等字段前端读不到的问题。
+- 测试增至 138：Rust 86 + Web 42 + E2E 10。
+
 ## [0.2.4] - 2026-12-11
 
 可靠性与隐私硬化：变量并发写回、脱敏补漏、WebSocket 资源边界。

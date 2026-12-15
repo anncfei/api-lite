@@ -96,4 +96,29 @@ describe("mergeVariables", () => {
     expect(merged).not.toBe(current);
     expect(merged[0]).not.toBe(current[0]);
   });
+
+  it("marks existing and new variables as secret when the backend reports a secret read", () => {
+    const current = [row("token", "old")];
+    const merged = mergeVariables(current, { token: "fresh", newSecret: "s" }, [], new Set(["token", "newSecret"]));
+    expect(merged.find((item) => item.key === "token")?.secret).toBe(true);
+    expect(merged.find((item) => item.key === "newSecret")?.secret).toBe(true);
+    expect(current[0].secret).toBeUndefined();
+  });
+
+  it("preserves an existing secret flag when the update does not change it", () => {
+    const current = [{ ...row("token", "old"), secret: true }];
+    const merged = mergeVariables(current, { token: "new" }, [], new Set());
+    expect(merged[0].secret).toBe(true);
+  });
+
+  it("does not invent a secret flag for ordinary variables", () => {
+    const merged = mergeVariables([], { normal: "value" }, [], new Set());
+    expect(merged[0].secret).toBeUndefined();
+  });
+
+  it("removes a secret variable when it is in the removal list", () => {
+    const current = [{ ...row("token", "old"), secret: true }, row("keep", "1")];
+    const merged = mergeVariables(current, { token: "ignored" }, ["token"], new Set(["token"]));
+    expect(merged.map((item) => item.key)).toEqual(["keep"]);
+  });
 });

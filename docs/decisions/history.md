@@ -97,3 +97,14 @@ refresh_token, id_token, api_key, apikey, key, session, signature, sign
 - `db.rs:history_add`、备份、导出共用 `redact.rs`，避免多处规则漂移。
 - 需要 v2→v3 迁移测试，断言 `Authorization`、`Cookie`、API key、URL token、JSON body secret 不出现在新库中。
 - 需要“完整 history 行序列化后无明文”的回归，覆盖 URL userinfo、proxy、scripts、tests error。
+
+### v0.2.5：secret 来源与 v3 既有历史
+
+- 前端解析变量时保留 `secret` 来源/tag；请求仍使用真实值发送，持久化前生成独立安全快照，按实际 secret 值对 URL、任意 header 名及结构化 body 做替换，不再只依赖 key-name allowlist。
+- `metadata` 档位只保留 method/status/耗时/大小/错误等标量元数据，不保存 URL、headers、body、脚本或测试输出；`redacted` 档位保存安全快照与脱敏后的展示字段。
+- 数据库升级到 `user_version=4`。已有 v3 历史在新库中先标记为 `pending_legacy`，启动弹窗要求用户显式选择：
+  - 清空历史；
+  - 降级为 metadata（清空已有内容并切换档位）；
+  - 显式创建 `backups/pre-v4-sensitive-*.db` 旧库副本后再处理。
+- 迁移不自动复制旧库到普通备份，不把含旧历史数据库加入普通轮转；`pre-v4-sensitive-*` 仅在明确确认和删除时清理。
+- 恢复含旧历史的备份需要显式确认；旧备份恢复后仍按 v4 迁移规则处理。

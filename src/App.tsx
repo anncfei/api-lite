@@ -12,6 +12,7 @@ import { CodeDialog } from "./components/CodeDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { WsPanel } from "./components/WsPanel";
 import { Modal } from "./components/Modal";
+import { LegacyHistoryDialog } from "./components/LegacyHistoryDialog";
 
 export default function App() {
   const bootstrapped = useAppStore((state) => state.bootstrapped);
@@ -36,6 +37,8 @@ export default function App() {
   const activeTabId = useAppStore((state) => state.activeTabId);
   const tabs = useAppStore((state) => state.tabs);
   const bootstrappedRef = useAppStore((state) => state.bootstrapped);
+  const conflict = useAppStore((state) => state.conflict);
+  const resolveConflict = useAppStore((state) => state.resolveConflict);
 
   useEffect(() => {
     void init();
@@ -177,6 +180,32 @@ export default function App() {
       <CodeDialog />
       <WsPanel />
       <CommandPalette />
+      <LegacyHistoryDialog />
+      {conflict ? (
+        <Modal
+          title="配置版本冲突"
+          subtitle="该配置已在别处被更新，保存未生效"
+          onClose={() => void resolveConflict("cancel")}
+          footer={
+            <>
+              <button className="btn" onClick={() => void resolveConflict("cancel")}>
+                取消
+              </button>
+              <button className="btn" onClick={() => void resolveConflict("reload")}>
+                重新加载最新
+              </button>
+              <button className="btn btn-primary" onClick={() => void resolveConflict("overwrite")}>
+                保留我的修改并覆盖
+              </button>
+            </>
+          }
+        >
+          <p className="text-ui-sm leading-relaxed text-[var(--text-soft)]">
+            {conflict.kind === "collection" ? "集合" : "环境"}“{conflict.draft.name}”的版本已变化（最新版本 {conflict.currentRevision}）。
+            重新加载会放弃当前草稿；覆盖会用你的修改替换最新版本。
+          </p>
+        </Modal>
+      ) : null}
       {pendingCloseId ? (
         <Modal
           title="关闭未保存的标签？"

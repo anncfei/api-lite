@@ -1,7 +1,26 @@
-# v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
 日期：2026-12-11
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.5
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.5_x64-setup.exe`（6,593,258 bytes，6.29 MiB） |
+| SHA-256 | `2628F7BD711155A6983CE79052868EFDF642F1F4A663F9B7F24A7C5CF150FD62` |
+| 签名 | `ApiLite_0.2.5_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 86/86、Web 42/42、E2E 10/10（总 138） |
+| 安装验收 | NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion/FileVersion=0.2.5，22,799,872 bytes |
+| 数据库 | `user_version=4`；v3 历史迁移为 pending，需显式清空/降级/创建敏感备份后才恢复写入 |
+| 回滚方案 | 卸载 0.2.5 后重装 0.2.4；v4 库由 0.2.4 打开前请保留 `pre-v4-*` 备份 |
+
+- 历史隐私：secret 变量解析携带来源/taint；发送仍用真值，历史使用独立安全快照；URL/任意 header/结构化 body 的 secret 哨兵在 redacted 与 metadata 两档均不落库。
+- 既有 v3 历史：升级 v4 后旧行进入 pending，首启弹窗提供清空、降级元数据或显式创建 `pre-v4-sensitive-*.db`；备份恢复含旧历史时要求显式确认。
+- 变量一致性：环境/集合/全局保存校验 enabled 键非空且唯一（disabled 重复允许），并带 revision 冲突检测；脚本 `variables_apply` 在事务内合并 delta。
+- WebSocket：入站 1,000 条 / 8 MiB 超限以 `1009` 关闭；出站每连接累计 8 MiB、单条 4 MiB；握手/响应头等待可取消且只有唯一终态。
+- E2E 覆盖：变量脚本持久化、重复键校验、URL/header 历史脱敏、SSE、HTTP 取消、响应头取消、WS 正常/超限/握手取消，共 10 项。
+- 发现并修复：Tauri `HttpEvent`/`WsEvent` 结构体变体字段此前按 snake_case 序列化，前端读不到 `envVars`/`environmentId`/`historyId`；现统一 camelCase 并加序列化回归测试。
 
 ## v0.2.4
 

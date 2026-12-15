@@ -139,4 +139,72 @@ describe("buildSendArgs", () => {
     const metadata = buildSendArgs(makeRequest(), { globalSettings: { historyDetailLevel: "metadata" } });
     expect(metadata.historyDetailLevel).toBe("metadata");
   });
+
+  it("appends params to an existing query and keeps the fragment", () => {
+    const request = makeRequest({
+      url: "https://example.com/api?existing=1#section",
+      params: [{ key: "added", value: "2", enabled: true }],
+    });
+    const result = buildSendArgs(request);
+    expect(result.url).toBe("https://example.com/api?existing=1&added=2#section");
+  });
+
+  it("adds api key query auth without breaking the existing query", () => {
+    const request = makeRequest({
+      url: "https://example.com/api?x=1",
+      auth: { type: "apikey", key: "api_key", value: "abc", addTo: "query" },
+    });
+    const result = buildSendArgs(request);
+    expect(result.url).toBe("https://example.com/api?x=1&api_key=abc");
+  });
+
+  it("redacts a secret query value in the safe request snapshot", () => {
+    const request = makeRequest({
+      url: "https://example.com/api?token={{token}}",
+    });
+    const result = buildSendArgs(request, {
+      environment: {
+        ...environment,
+        variables: [{ id: "v1", key: "token", value: "very-secret", enabled: true, secret: true }],
+      },
+    });
+    expect(result.url).toContain("very-secret");
+    expect(result.safeRequest?.url).not.toContain("very-secret");
+    expect(result.secretValues).toContain("very-secret");
+  });
+
+  it("treats a runtime variable as secret when its tab flag says so", () => {
+    const request = makeRequest({
+      url: "https://example.com/api?token={{rt}}",
+    });
+    const result = buildSendArgs(request, {
+      runtime: { rt: "runtime-secret" },
+      runtimeSecrets: { rt: true },
+    });
+    expect(result.secretValues).toContain("runtime-secret");
+    expect(result.safeRequest?.url).not.toContain("runtime-secret");
+  });
+
+  it("overrides an existing authorization header when auth is configured", () => {
+    const request = makeRequest({
+      headers: [
+        { key: "authorization", value: "Bearer old", enabled: true },
+        { key: "Accept", value: "application/json", enabled: true },
+      ],
+      auth: { type: "bearer", token: "new-token" },
+    });
+    const result = buildSendArgs(request);
+    const auth = result.headers.filter((item) => item.key.toLowerCase() === "authorization");
+    expect(auth).toHaveLength(1);
+    expect(auth[0].value).toBe("Bearer new-token");
+  });
+
+  it("drops empty query rows and keeps disabled variables out of the scope", () => {
+    const request = makeRequest({
+      url: "{{disabled}}/x",
+      params: [{ key: "", value: "skip", enabled: true }],
+    });
+    const result = buildSendArgs(request, { environment });
+    expect(result.url).toBe("{{disabled}}/x");
+  });
 });
