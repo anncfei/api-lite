@@ -1,7 +1,26 @@
-# v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
 日期：2026-12-16
-环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.7
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.7_x64-setup.exe`（6,625,815 bytes，6.32 MiB） |
+| SHA-256 | `5E04D915C0E4178C8333BC506F9FBAD4E214F888A0B017C45383338A74C9DE21` |
+| 签名 | `ApiLite_0.2.7_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 114/114、Web 84/84、E2E 14/14（总 212） |
+| 构建门禁 | `npm run verify` 通过；`cargo fmt --check` 通过；`cargo clippy --all-targets`（RUSTFLAGS=`-D warnings`）通过；CI windows 通过 |
+| 安装验收 | 在 v0.2.6 上 NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion/FileVersion=0.2.7，22,913,024 bytes；既有数据目录保留并完成 E2E 回归 |
+| 数据库 | `user_version=4`，无 schema 变更 |
+| 回滚方案 | 卸载 0.2.7 后重装 0.2.6；数据库保持 v4，无需迁移 |
+
+- 弹窗契约：所有业务弹窗统一使用 `Modal`（`sm/md/lg/xl/2xl` 尺寸、`align`、`dismissible`、`zLevel`、`ariaLabel`、`footer`），由 `dialogStack` 维护层序、滚动锁与触发焦点恢复；同一时间仅栈顶弹窗响应 Escape/遮罩/关闭，嵌套确认只关闭最上层。
+- 确认与通知：新增 `ConfirmProvider`/`useConfirm`，`confirm`（含 danger 语义）与 `notify` 串行排队，卸载时安全释放结果；历史清空改为等待确认后再调用 `clearHistory`，取消、X、遮罩、Escape 均不改变历史。删除环境/集合/请求、旧历史处置、备份恢复/删除/清空数据及变量校验提示均迁移到应用内确认/通知，`window.confirm`/`alert` 与自建 fixed 遮罩清零。
+- 弹窗迁移：设置、环境变量、导入、生成代码、WebSocket、集合/变量弹窗、旧历史处置统一尺寸、最大高度、页脚与关闭按钮；导入弹窗页脚移入 footer 插槽；命令面板改为顶层 `Modal(zLevel="palette")` 并保留键盘交互。
+- E2E 覆盖（14 项）：其余 12 项回归通过，新增“取消历史清空不生效、确认后才清空”“嵌套确认仅关闭顶层并恢复焦点”“设置弹窗焦点恢复”等场景。
+- 已知：主 JS chunk 1,137.08 kB（gzip 372.26 kB），Vite >500 kB 提示保留为后续代码分割事项。
 
 ## v0.2.6
 
