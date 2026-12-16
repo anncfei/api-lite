@@ -82,10 +82,10 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.2.6](https://github.com/anncfei/api-lite/releases/tag/v0.2.6)（`ApiLite_0.2.6_x64-setup.exe`，6.31 MiB）
+- 安装包：[GitHub Releases · v0.2.7](https://github.com/anncfei/api-lite/releases/tag/v0.2.7)（`ApiLite_0.2.7_x64-setup.exe`，6.32 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`43BFE71E219AF85CA0B3B8289E8E5858EA23646D918841A6C1B97C14F7D36EB9`
-- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3/0.2.4 单元/E2E 回归与安装验收；0.2.5/0.2.6 单元/E2E 回归与安装验收（见验证文档）。
+- SHA-256：`5E04D915C0E4178C8333BC506F9FBAD4E214F888A0B017C45383338A74C9DE21`
+- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3/0.2.4 单元/E2E 回归与安装验收；0.2.5/0.2.6/0.2.7 单元/E2E 回归与安装验收（见验证文档）。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 - 0.2.2 重点：变量读写/删除按作用域持久化，历史默认脱敏并支持仅元数据，SQLite 访问异步化，错误路径单终态，预请求脚本可重建请求体，WebSocket 增加队列/消息上限；测试增至 65 个。
@@ -93,7 +93,7 @@ npm run build
 - 0.2.4 重点：变量写回改为后端原子 delta 合并，历史脱敏补齐厂商别名，迁移前备份逐条二次确认删除，WebSocket 库层 4 MiB 限制与 1009 终态，前端按 UTF-8 实际字节计预算，搜索通配符转义；测试增至 97 个。
 - 0.2.5 重点：secret 来源感知脱敏与独立安全快照，v3 历史 pending 迁移与敏感备份确认，query-auth/fragment 兼容，变量名校验与保存 revision 冲突检测，WebSocket 出站 8 MiB 累计预算与握手取消，事件字段 camelCase 修复；测试增至 138 个。
 - 0.2.6 重点：secret 作用域优先级统一与短值/变体脱敏，scripts prelude 沙箱与 secret taint 加固，变量保存 revision/草稿合并，metadata 历史完全去 URL，恢复前自动一致快照与敏感备份后端确认，pending 历史写入阻断，HTTP 取消单终态，WebSocket 连接代次；测试增至 208 个（Rust 114、Web 82、E2E 12）。
-- 0.2.7（待发布）重点：修复历史清空尚未确认就生效，原生 confirm/alert 全部迁移到应用内确认/通知；统一所有弹窗的层级、焦点锁定与关闭语义、尺寸/页脚/视觉规范，嵌套确认仅关闭最上层并恢复触发焦点；测试增至 212 个（Rust 114、Web 84、E2E 14）。
+- 0.2.7 重点：修复历史清空尚未确认就生效，原生 confirm/alert 全部迁移到应用内确认/通知；统一所有弹窗的层级、焦点锁定与关闭语义、尺寸/页脚/视觉规范，嵌套确认仅关闭最上层并恢复触发焦点；测试增至 212 个（Rust 114、Web 84、E2E 14）。
 
 ## 更新发布
 
