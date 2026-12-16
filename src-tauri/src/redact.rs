@@ -98,21 +98,30 @@ fn redact_headers(headers: &mut Value) {
 }
 
 /// Redact URL credentials and sensitive query parameters while preserving shape.
+///
+/// Fragments are dropped unconditionally: they are never sent to the server and
+/// frequently hold tokens or user data (`#access_token=...`).
 pub fn redact_url(raw: &str) -> String {
     let Ok(mut url) = url::Url::parse(raw) else {
-        return raw.to_string();
+        // Unparseable input (for example an unresolved `{{baseUrl}}/path`).
+        // Still make a best effort to drop a fragment.
+        return raw.split('#').next().unwrap_or("").to_string();
     };
     let had_userinfo = !url.username().is_empty() || url.password().is_some();
     if had_userinfo {
         let _ = url.set_username("");
         let _ = url.set_password(None);
     }
+    let had_fragment = url.fragment().is_some();
+    if had_fragment {
+        url.set_fragment(None);
+    }
     let pairs: Vec<(String, String)> = url
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     if !pairs.iter().any(|(key, _)| is_sensitive_key(key)) {
-        return if had_userinfo {
+        return if had_userinfo || had_fragment {
             url.to_string()
         } else {
             raw.to_string()
@@ -132,7 +141,7 @@ pub fn redact_url(raw: &str) -> String {
     url.to_string()
 }
 
-/// Keep only scheme, host, port and path. Used by the metadata tier where the
+/// Keep only scheme, host, port and path. Used where a URL is retained but the
 /// query string and fragment may contain user data.
 pub fn origin_path_url(raw: &str) -> String {
     let Ok(mut url) = url::Url::parse(raw) else {
@@ -275,16 +284,12 @@ fn redact_response(response: &mut Value) {
 }
 
 fn metadata_request(request: &Value) -> Value {
-    let url = request
-        .get("url")
-        .and_then(Value::as_str)
-        .map(origin_path_url)
-        .unwrap_or_default();
+    // The metadata tier keeps only stable identifiers for correlation. URL
+    // (host/path/query/fragment), name, headers, body, auth, scripts and cookies
+    // are all user data and must never be persisted.
     json!({
         "id": request.get("id").cloned().unwrap_or(Value::Null),
         "method": request.get("method").cloned().unwrap_or(Value::Null),
-        "url": url,
-        "body": { "mode": "none" },
     })
 }
 
@@ -309,25 +314,37 @@ pub fn redact_history(entry: &mut Value, detail_level: &str) {
     if level != "metadata" && level != "redacted" {
         return redact_history(entry, "metadata");
     }
+    entry["detailLevel"] = json!(level);
+    if level == "metadata" {
+        let request = entry.get("request").cloned().unwrap_or(Value::Null);
+        entry["request"] = metadata_request(&request);
+        if let Some(object) = entry.as_object_mut() {
+            // Only scalar metadata (method/status/duration/size/time/id and
+            // similar non-sensitive scalars) survives; all free-form user data
+            // including the URL is removed.
+            for key in [
+                "url",
+                "name",
+                "response",
+                "tests",
+                "headers",
+                "body",
+                "auth",
+                "scripts",
+                "cookies",
+                "cookieJar",
+            ] {
+                object.remove(key);
+            }
+        }
+        return;
+    }
     if let Some(url) = entry.get("url").and_then(Value::as_str) {
         let redacted_url = redact_url(url);
         entry["url"] = json!(redacted_url);
     }
     if let Some(tests) = entry.get_mut("tests") {
         sanitize_tests(tests);
-    }
-    if level == "metadata" {
-        if let Some(url) = entry.get("url").and_then(Value::as_str) {
-            entry["url"] = json!(origin_path_url(url));
-        }
-        let request = entry.get("request").cloned().unwrap_or(Value::Null);
-        entry["request"] = metadata_request(&request);
-        if let Some(object) = entry.as_object_mut() {
-            object.remove("response");
-            object.remove("name");
-            object.remove("tests");
-        }
-        return;
     }
     if let Some(request) = entry.get_mut("request") {
         redact_request(request);
@@ -534,25 +551,49 @@ mod tests {
     #[test]
     fn metadata_drops_detail() {
         let mut entry = json!({
+            "id": "h-meta",
             "url": "https://example.com/?api_key=abc",
+            "status": 200,
+            "durationMs": 12,
+            "size": 34,
+            "createdAt": "2026-12-16T00:00:00Z",
             "request": {
+                "id": "req-meta",
                 "name": "req",
                 "method": "POST",
                 "url": "https://example.com/?api_key=abc",
                 "headers": [{"key": "Authorization", "value": "x"}],
-                "body": {"mode": "json", "content": "{\"a\":1}"}
+                "auth": {"type": "bearer", "token": "abc"},
+                "body": {"mode": "json", "content": "{\"a\":1}"},
+                "scripts": {"enabled": true, "preRequest": "secret"}
             },
             "response": {"headers": [], "bodyPreview": "{\"ok\":true}"}
         });
         redact_history(&mut entry, "metadata");
+        let text = entry.to_string();
+        assert!(!text.contains("example.com"), "{text}");
+        assert!(!text.contains("api_key"), "{text}");
+        assert!(!text.contains("\"name\""), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(entry.get("url").is_none(), "{text}");
+        assert!(entry.get("name").is_none(), "{text}");
         assert!(entry.get("response").is_none());
+        assert!(entry.get("tests").is_none());
+        assert_eq!(
+            entry["request"],
+            json!({"id": "req-meta", "method": "POST"})
+        );
+        assert!(entry["request"].get("url").is_none());
+        assert!(entry["request"].get("name").is_none());
         assert!(entry["request"].get("headers").is_none());
-        assert!(entry["request"]
-            .get("body")
-            .unwrap()
-            .get("content")
-            .is_none());
-        assert!(!entry["url"].as_str().unwrap().contains("abc"));
+        assert!(entry["request"].get("body").is_none());
+        assert!(entry["request"].get("auth").is_none());
+        assert!(entry["request"].get("scripts").is_none());
+        assert_eq!(entry["id"], "h-meta");
+        assert_eq!(entry["status"], 200);
+        assert_eq!(entry["durationMs"], 12);
+        assert_eq!(entry["size"], 34);
+        assert_eq!(entry["createdAt"], "2026-12-16T00:00:00Z");
     }
 
     #[test]
@@ -619,7 +660,7 @@ mod tests {
     fn redacts_sensitive_query_but_keeps_normal_params() {
         assert_eq!(
             redact_url("https://example.com/p?api_key={{SECRET_zr8tdc5w}}&page=2#frag"),
-            "https://example.com/p?api_key=%5BREDACTED%5D&page=2#frag"
+            "https://example.com/p?api_key=%5BREDACTED%5D&page=2"
         );
         assert_eq!(
             redact_url("https://example.com/p?api_key=secret"),
@@ -629,5 +670,110 @@ mod tests {
             redact_url("https://example.com/p?q=hello"),
             "https://example.com/p?q=hello"
         );
+    }
+
+    #[test]
+    fn redact_url_always_strips_fragment() {
+        assert_eq!(
+            redact_url("https://example.com/path?q=hello&page=2#frag"),
+            "https://example.com/path?q=hello&page=2"
+        );
+        assert_eq!(
+            redact_url("https://example.com/path#access_token=secret"),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            redact_url("https://alice:p@ss@example.com/api?q=1#frag"),
+            "https://example.com/api?q=1"
+        );
+        // Unparseable templates still lose their fragment.
+        assert_eq!(
+            redact_url("{{baseUrl}}/path?q=1#frag"),
+            "{{baseUrl}}/path?q=1"
+        );
+        let mut request = json!({
+            "url": "https://example.com/path?q=hello#frag",
+            "headers": [{"key": "Accept", "value": "application/json"}]
+        });
+        redact_request(&mut request);
+        assert_eq!(request["url"], "https://example.com/path?q=hello");
+    }
+
+    #[test]
+    fn metadata_omits_url_and_every_free_form_field() {
+        let mut entry = json!({
+            "id": "h1",
+            "name": "name-sentinel",
+            "method": "PUT",
+            "url": "https://host-sentinel.example/path-sentinel?token=query-sentinel#fragment-sentinel",
+            "status": 202,
+            "statusText": "Accepted",
+            "durationMs": 45,
+            "size": 67,
+            "contentType": "application/json",
+            "createdAt": "2026-12-16T09:00:00Z",
+            "request": {
+                "id": "req1",
+                "name": "request-name-sentinel",
+                "method": "PUT",
+                "url": "https://host-sentinel.example/path-sentinel?token=query-sentinel#fragment-sentinel",
+                "headers": [{"key": "X-Test", "value": "header-sentinel"}],
+                "body": {"mode": "json", "content": "{\"v\":\"body-sentinel\"}"},
+                "auth": {"type": "bearer", "token": "auth-sentinel"},
+                "scripts": {
+                    "enabled": true,
+                    "preRequest": "script-sentinel",
+                    "tests": "script-sentinel"
+                },
+                "cookies": ["cookie-sentinel"]
+            },
+            "response": {
+                "headers": [{"key": "X-Resp", "value": "response-sentinel"}],
+                "bodyPreview": "response-sentinel"
+            },
+            "tests": [{"name": "test-sentinel", "passed": false, "error": "test-sentinel"}],
+            "headers": [{"key": "X-Top", "value": "top-header-sentinel"}],
+            "body": {"mode": "raw", "content": "top-body-sentinel"},
+            "auth": {"type": "bearer", "token": "top-auth-sentinel"},
+            "scripts": {"enabled": true, "preRequest": "top-script-sentinel"}
+        });
+        redact_history(&mut entry, "metadata");
+        let text = entry.to_string();
+        for sentinel in [
+            "host-sentinel",
+            "path-sentinel",
+            "query-sentinel",
+            "fragment-sentinel",
+            "name-sentinel",
+            "request-name-sentinel",
+            "header-sentinel",
+            "body-sentinel",
+            "auth-sentinel",
+            "script-sentinel",
+            "cookie-sentinel",
+            "response-sentinel",
+            "test-sentinel",
+            "top-header-sentinel",
+            "top-body-sentinel",
+            "top-auth-sentinel",
+            "top-script-sentinel",
+        ] {
+            assert!(!text.contains(sentinel), "{sentinel} leaked: {text}");
+        }
+        assert!(entry.get("url").is_none(), "{text}");
+        assert!(entry.get("name").is_none(), "{text}");
+        assert!(entry.get("response").is_none(), "{text}");
+        assert!(entry.get("tests").is_none(), "{text}");
+        for key in ["headers", "body", "auth", "scripts", "cookies", "cookieJar"] {
+            assert!(entry.get(key).is_none(), "{key} leaked: {text}");
+        }
+        assert_eq!(entry["request"], json!({"id": "req1", "method": "PUT"}));
+        assert_eq!(entry["id"], "h1");
+        assert_eq!(entry["method"], "PUT");
+        assert_eq!(entry["status"], 202);
+        assert_eq!(entry["statusText"], "Accepted");
+        assert_eq!(entry["durationMs"], 45);
+        assert_eq!(entry["size"], 67);
+        assert_eq!(entry["createdAt"], "2026-12-16T09:00:00Z");
     }
 }

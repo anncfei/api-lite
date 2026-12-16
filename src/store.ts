@@ -11,6 +11,7 @@ import type {
   LegacyHistoryStatus,
   RequestDoc,
   ResponseState,
+  RestoreBackupResult,
   SettingsMap,
   SidebarTab,
   WsMessage,
@@ -18,9 +19,44 @@ import type {
 import { backend, closeWs, connectWs, errorMessage, sendHttp, sendWs } from "./lib/ipc";
 import { buildSendArgs, defaultRequest } from "./lib/request";
 import { base64ToBytes, clone, uid } from "./lib/utils";
+import { bumpRevision } from "./lib/variableDrafts";
 import type { WsEvent } from "./types";
 
 const streams = new Map<string, StreamState>();
+const variableApplyQueues = new Map<string, Promise<void>>();
+
+/**
+ * Serialize script variable writes per scope target so deltas produced by
+ * completed requests reach the backend in the order they were generated.
+ */
+export function enqueueVariableApply(key: string, task: () => Promise<void>): Promise<void> {
+  const previous = variableApplyQueues.get(key) ?? Promise.resolve();
+  const next = previous.then(task, task).catch(() => undefined);
+  variableApplyQueues.set(key, next);
+  void next.finally(() => {
+    if (variableApplyQueues.get(key) === next) variableApplyQueues.delete(key);
+  });
+  return next;
+}
+
+async function reloadScope(reload: () => Promise<void>): Promise<void> {
+  try {
+    await reload();
+  } catch (error) {
+    toast.warning(`变量数据重新加载失败：${errorMessage(error)}`);
+  }
+}
+
+function bumpEntities<T extends { id: string; revision?: number }>(items: T[], id: string, revision: number): T[] {
+  let changed = false;
+  const next = items.map((item) => {
+    if (item.id !== id) return item;
+    const bumped = bumpRevision(item, revision);
+    if (bumped !== item) changed = true;
+    return bumped;
+  });
+  return changed ? next : items;
+}
 
 interface StreamState {
   decoder: TextDecoder;
@@ -158,14 +194,18 @@ interface AppStore {
   cancelActive: () => Promise<void>;
   updateSettings: (key: string, value: unknown) => Promise<void>;
   setActiveEnv: (id: string) => Promise<void>;
-  saveCollection: (collection: Collection) => Promise<boolean>;
+  saveGlobalVariables: (
+    variables: KeyValue[],
+    expectedRevision?: number,
+  ) => Promise<{ variables: KeyValue[]; revision: number }>;
+  saveCollection: (collection: Collection) => Promise<Collection | null>;
   deleteCollection: (id: string) => Promise<void>;
   deleteRequest: (id: string) => Promise<void>;
-  saveEnvironment: (environment: Environment) => Promise<boolean>;
+  saveEnvironment: (environment: Environment) => Promise<Environment | null>;
   deleteEnvironment: (id: string) => Promise<void>;
   loadBackups: () => Promise<void>;
-  createBackup: () => Promise<void>;
-  restoreBackup: (path: string, acknowledgeLegacy?: boolean) => Promise<void>;
+  createBackup: () => Promise<BackupInfo | null>;
+  restoreBackup: (name: string, acknowledgeLegacy?: boolean) => Promise<RestoreBackupResult | null>;
   deleteBackup: (name: string) => Promise<void>;
   resetData: () => Promise<void>;
   wsConnect: (args: { url: string; headers: Array<{ key: string; value: string }>; subprotocols: string[]; verifyTls: boolean; timeoutMs: number }) => Promise<void>;
@@ -413,14 +453,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   openHistory: (entry) => {
     const base = entry.request ? clone(entry.request) : defaultRequest();
+    const url = entry.url ?? (entry.request ? entry.request.url : "");
+    const name =
+      entry.name ??
+      entry.url ??
+      (entry.detailLevel === "metadata" ? "仅元数据记录" : entry.request?.name || "新建请求");
     const tab: RequestTab = {
       id: uid("tab"),
       request: {
         ...base,
         id: "",
         method: entry.method || base.method,
-        url: entry.url || base.url,
-        name: entry.name || base.name,
+        url,
+        name,
       },
       dirty: true,
       response: null,
@@ -619,6 +664,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await get().updateSettings("activeEnvId", id);
   },
 
+  saveGlobalVariables: async (variables, expectedRevision) => {
+    const saved = await backend.saveGlobalVariables(variables, expectedRevision);
+    const current = get().settings;
+    const currentRevision = Number(current.globalVariablesRevision ?? 1) || 1;
+    set({
+      settings: {
+        ...get().settings,
+        globalVariables: saved.variables,
+        globalVariablesRevision: Math.max(currentRevision, saved.revision),
+      },
+    });
+    toast.success("全局变量已保存");
+    return saved;
+  },
+
   saveCollection: async (collection) => {
     try {
       const saved = await backend.saveCollection(collection);
@@ -627,15 +687,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         : [...get().collections, saved];
       set({ collections });
       toast.success("集合已保存");
-      return true;
+      return saved;
     } catch (error) {
       const match = /CONFLICT:(\d+)/.exec(errorMessage(error));
       if (match) {
         set({ conflict: { kind: "collection", draft: collection, currentRevision: Number(match[1]) } });
-        return false;
+        return null;
       }
       toast.error(errorMessage(error));
-      return false;
+      return null;
     }
   },
 
@@ -672,15 +732,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         : [...get().environments, saved];
       set({ environments });
       toast.success("环境已保存");
-      return true;
+      return saved;
     } catch (error) {
       const match = /CONFLICT:(\d+)/.exec(errorMessage(error));
       if (match) {
         set({ conflict: { kind: "environment", draft: environment, currentRevision: Number(match[1]) } });
-        return false;
+        return null;
       }
       toast.error(errorMessage(error));
-      return false;
+      return null;
     }
   },
 
@@ -706,16 +766,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const backup = await backend.createBackup();
       toast.success(`备份完成：${backup.name}`);
       await get().loadBackups();
+      return backup;
     } catch (error) {
       toast.error(errorMessage(error));
+      return null;
     }
   },
 
-  restoreBackup: async (path, acknowledgeLegacy = false) => {
+  restoreBackup: async (name, acknowledgeLegacy = false) => {
     try {
-      await backend.restoreBackup(path, acknowledgeLegacy);
+      const result = await backend.restoreBackup(name, acknowledgeLegacy);
+      toast.success(
+        `已安排恢复备份 ${result.backup}，应用重启后生效。恢复前已自动保存当前数据库：${result.preRestoreBackup}`,
+        { duration: 8000 },
+      );
+      await get().loadBackups();
+      return result;
     } catch (error) {
-      toast.error(errorMessage(error));
+      toast.error(errorMessage(error).replace(/^RESTORE_CONFIRM:\s*/, ""));
+      return null;
     }
   },
 
@@ -936,43 +1005,70 @@ export const useAppStore = create<AppStore>((set, get) => ({
         })),
       });
       if (globalsChanged) {
-        void backend
-          .applyVariables("global", null, globals, event.removedGlobals ?? [], [...secretUpdates])
-          .then((found) => {
-            if (!found) void get().reloadSettings();
-          })
-          .catch((error) => {
-            toast.warning(`全局变量保存失败：${errorMessage(error)}`);
-            void get().reloadSettings();
-          });
+        const removedGlobals = event.removedGlobals ?? [];
+        const secretList = [...secretUpdates];
+        void enqueueVariableApply("global", async () => {
+          try {
+            const result = await backend.applyVariables("global", null, globals, removedGlobals, secretList);
+            if (!result.applied || result.revision == null) {
+              toast.warning("脚本变量未保存：全局变量作用域不可用，已重新加载");
+              await reloadScope(() => get().reloadSettings());
+              return;
+            }
+            const currentRevision = Number(get().settings.globalVariablesRevision ?? 1) || 1;
+            set({
+              settings: {
+                ...get().settings,
+                globalVariablesRevision: Math.max(currentRevision, result.revision),
+              },
+            });
+          } catch (error) {
+            toast.warning(`脚本变量未保存：全局变量保存失败（${errorMessage(error)}）`);
+            await reloadScope(() => get().reloadSettings());
+          }
+        });
       }
       if (environment && environmentChanged) {
-        void backend
-          .applyVariables("environment", environment.id, envVars, removedEnvVars, [...secretUpdates])
-          .then((found) => {
-            if (!found) {
-              toast.warning("发送时的环境已被删除，环境变量修改未保存");
-              void get().reloadEnvironments();
+        const envId = environment.id;
+        const secretList = [...secretUpdates];
+        void enqueueVariableApply(`environment:${envId}`, async () => {
+          try {
+            const result = await backend.applyVariables("environment", envId, envVars, removedEnvVars, secretList);
+            if (!result.applied || result.revision == null) {
+              toast.warning("脚本变量未保存：发送时的环境已被删除，已重新加载环境");
+              await reloadScope(() => get().reloadEnvironments());
+              return;
             }
-          })
-          .catch((error) => {
-            toast.warning(`环境变量保存失败：${errorMessage(error)}`);
-            void get().reloadEnvironments();
-          });
+            set({ environments: bumpEntities(get().environments, envId, result.revision) });
+          } catch (error) {
+            toast.warning(`脚本变量未保存：环境变量保存失败（${errorMessage(error)}）`);
+            await reloadScope(() => get().reloadEnvironments());
+          }
+        });
       }
       if (collection && collectionChanged) {
-        void backend
-          .applyVariables("collection", collection.id, collectionVars, removedCollectionVars, [...secretUpdates])
-          .then((found) => {
-            if (!found) {
-              toast.warning("请求所属集合已被删除，集合变量修改未保存");
-              void get().reloadCollections();
+        const collectionId = collection.id;
+        const secretList = [...secretUpdates];
+        void enqueueVariableApply(`collection:${collectionId}`, async () => {
+          try {
+            const result = await backend.applyVariables(
+              "collection",
+              collectionId,
+              collectionVars,
+              removedCollectionVars,
+              secretList,
+            );
+            if (!result.applied || result.revision == null) {
+              toast.warning("脚本变量未保存：请求所属集合已被删除，已重新加载集合");
+              await reloadScope(() => get().reloadCollections());
+              return;
             }
-          })
-          .catch((error) => {
-            toast.warning(`集合变量保存失败：${errorMessage(error)}`);
-            void get().reloadCollections();
-          });
+            set({ collections: bumpEntities(get().collections, collectionId, result.revision) });
+          } catch (error) {
+            toast.warning(`脚本变量未保存：集合变量保存失败（${errorMessage(error)}）`);
+            await reloadScope(() => get().reloadCollections());
+          }
+        });
       }
       if (warnings.length) toast.warning(warnings.join("；"));
       if (event.historyError) toast.warning(event.historyError);

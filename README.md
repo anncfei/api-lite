@@ -82,16 +82,17 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.2.5](https://github.com/anncfei/api-lite/releases/tag/v0.2.5)（`ApiLite_0.2.5_x64-setup.exe`，6.29 MiB）
+- 安装包：[GitHub Releases · v0.2.6](https://github.com/anncfei/api-lite/releases/tag/v0.2.6)（`ApiLite_0.2.6_x64-setup.exe`，6.31 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`2628F7BD711155A6983CE79052868EFDF642F1F4A663F9B7F24A7C5CF150FD62`
-- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3/0.2.4 单元/E2E 回归与安装验收；0.2.5 单元/E2E 回归与安装验收（见验证文档）。
+- SHA-256：`43BFE71E219AF85CA0B3B8289E8E5858EA23646D918841A6C1B97C14F7D36EB9`
+- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3/0.2.4 单元/E2E 回归与安装验收；0.2.5/0.2.6 单元/E2E 回归与安装验收（见验证文档）。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 - 0.2.2 重点：变量读写/删除按作用域持久化，历史默认脱敏并支持仅元数据，SQLite 访问异步化，错误路径单终态，预请求脚本可重建请求体，WebSocket 增加队列/消息上限；测试增至 65 个。
 - 0.2.3 重点：脚本变量增量合并与 unset 语义、按发送时环境写回、错误脚本不落变量、历史脱敏补齐 URL/代理/脚本字段、迁移备份永不自动删除、WebSocket 入站 1000 条 / 8 MiB 限额与批量下发；测试增至 83 个。
 - 0.2.4 重点：变量写回改为后端原子 delta 合并，历史脱敏补齐厂商别名，迁移前备份逐条二次确认删除，WebSocket 库层 4 MiB 限制与 1009 终态，前端按 UTF-8 实际字节计预算，搜索通配符转义；测试增至 97 个。
 - 0.2.5 重点：secret 来源感知脱敏与独立安全快照，v3 历史 pending 迁移与敏感备份确认，query-auth/fragment 兼容，变量名校验与保存 revision 冲突检测，WebSocket 出站 8 MiB 累计预算与握手取消，事件字段 camelCase 修复；测试增至 138 个。
+- 0.2.6 重点：secret 作用域优先级统一与短值/变体脱敏，scripts prelude 沙箱与 secret taint 加固，变量保存 revision/草稿合并，metadata 历史完全去 URL，恢复前自动一致快照与敏感备份后端确认，pending 历史写入阻断，HTTP 取消单终态，WebSocket 连接代次；测试增至 208 个（Rust 114、Web 82、E2E 12）。
 
 ## 更新发布
 
@@ -116,19 +117,19 @@ npm run release
 | 日志 | `%APPDATA%\ApiLite\logs\` |
 | 响应临时文件 | `%APPDATA%\ApiLite\temp\` |
 
-更新前会自动 `VACUUM INTO` 备份数据库；设置页可手动备份/恢复/打开目录。
+应用内更新会在下载安装前自动 `VACUUM INTO` 备份数据库，备份失败会中止安装；从 GitHub Releases 手动下载安装包升级不会自动备份，请先在设置页手动备份。设置页可手动备份/恢复/打开目录；恢复前会自动生成 `pre-restore-*` 安全快照。
 
 ## 测试
 
 ```powershell
-npm run test:web       # 28 个前端单测（request/store/curl/variables/codegen）
-npm run test:rust      # 55 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径）
+npm run test:web       # 82 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示）
+npm run test:rust      # 114 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
 ```
 
-E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发、环境变量持久化五条链路。
+E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发、环境变量持久化与保存无冲突/校验、URL 与 metadata 历史脱敏、备份创建共 12 条链路。
 
 ## 已知限制
 

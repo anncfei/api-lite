@@ -1,9 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, Database, DownloadCloud, FolderOpen, Info, RefreshCw, Settings2, ShieldAlert, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAppStore } from "../store";
 import { backend, errorMessage } from "../lib/ipc";
+import { installUpdateWithBackup, type InstallableUpdate } from "../lib/updateFlow";
 import { formatBytes, formatDateTime } from "../lib/utils";
+import {
+  cloneVariableList,
+  reconcileVariableDraftState,
+  variableList,
+  variableListsEqual,
+} from "../lib/variableDrafts";
 import { validateVariables } from "../lib/variables";
 import type { KeyValue } from "../types";
 import { Modal } from "./Modal";
@@ -12,16 +19,10 @@ import { VariablesEditor } from "./VariablesEditor";
 
 type Section = "general" | "network" | "data" | "updates" | "about";
 
-type AvailableUpdate = {
+type AvailableUpdate = InstallableUpdate & {
   version: string;
   date?: string;
   body?: string;
-  downloadAndInstall: (
-    callback?: (event: {
-      event: string;
-      data?: { contentLength?: number; chunkLength?: number };
-    }) => void,
-  ) => Promise<void>;
 };
 
 const sections: Array<{ value: Section; label: string; icon: typeof Settings2 }> = [
@@ -45,52 +46,123 @@ export function SettingsDialog() {
   const deleteBackup = useAppStore((state) => state.deleteBackup);
   const resetData = useAppStore((state) => state.resetData);
   const reloadSettings = useAppStore((state) => state.reloadSettings);
+  const saveGlobalVariables = useAppStore((state) => state.saveGlobalVariables);
   const [section, setSection] = useState<Section>("general");
   const [available, setAvailable] = useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<string>("");
   const [globalDraft, setGlobalDraft] = useState<KeyValue[]>([]);
-  const [globalRevision, setGlobalRevision] = useState(1);
-  const [globalConflict, setGlobalConflict] = useState<number | null>(null);
+  const [globalConflicts, setGlobalConflicts] = useState<string[]>([]);
   const [savingGlobals, setSavingGlobals] = useState(false);
+  // The store's settings.globalVariablesRevision is the single source of truth
+  // for the expected revision; refs mirror the live editor state for merging.
+  const globalDraftRef = useRef<KeyValue[]>([]);
+  const globalBaseRef = useRef<KeyValue[]>([]);
+  const globalConflictsRef = useRef<string[]>([]);
+  const globalReadyRef = useRef(false);
+
+  const setGlobalDraftSafe = (next: KeyValue[]) => {
+    globalDraftRef.current = next;
+    setGlobalDraft(next);
+  };
+  const setGlobalConflictsSafe = (next: string[]) => {
+    globalConflictsRef.current = next;
+    setGlobalConflicts(next);
+  };
+  const resetGlobalEditor = (variables: KeyValue[]) => {
+    const snapshot = cloneVariableList(variables);
+    globalBaseRef.current = cloneVariableList(snapshot);
+    globalReadyRef.current = true;
+    setGlobalDraftSafe(snapshot);
+    setGlobalConflictsSafe([]);
+  };
 
   useEffect(() => {
     if (open) void loadBackups();
   }, [open, loadBackups]);
 
-  const loadGlobalDraft = () => {
-    const current = useAppStore.getState().settings;
-    const variables = Array.isArray(current.globalVariables) ? (current.globalVariables as KeyValue[]) : [];
-    setGlobalDraft(structuredClone(variables));
-    setGlobalRevision(Number(current.globalVariablesRevision ?? 1) || 1);
-    setGlobalConflict(null);
-  };
-
   useEffect(() => {
-    if (open) loadGlobalDraft();
+    if (!open) {
+      globalReadyRef.current = false;
+      return;
+    }
+    if (globalReadyRef.current) return;
+    resetGlobalEditor(variableList(useAppStore.getState().settings.globalVariables));
   }, [open]);
 
-  const saveGlobals = async (revision = globalRevision) => {
-    const validationError = validateVariables(globalDraft);
+  // Reconcile external global variable changes (scripts, other dialogs) with
+  // the local draft while the settings dialog is open.
+  useEffect(() => {
+    if (!open || !globalReadyRef.current) return;
+    const remote = variableList(settings.globalVariables);
+    if (variableListsEqual(globalBaseRef.current, remote)) return;
+    const reconciled = reconcileVariableDraftState(
+      { base: globalBaseRef.current, draft: globalDraftRef.current, conflicts: globalConflictsRef.current },
+      remote,
+    );
+    globalBaseRef.current = cloneVariableList(remote);
+    setGlobalDraftSafe(reconciled.draft);
+    setGlobalConflictsSafe(reconciled.conflicts);
+  }, [open, settings.globalVariables]);
+
+  const reloadGlobalRemote = async () => {
+    try {
+      await reloadSettings();
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+      return;
+    }
+    const remote = variableList(useAppStore.getState().settings.globalVariables);
+    resetGlobalEditor(remote);
+  };
+
+  const saveGlobals = async (force = false) => {
+    const draft = globalDraftRef.current;
+    const validationError = validateVariables(draft);
     if (validationError) {
       toast.error(validationError);
       return;
     }
+    if (!force && globalConflictsRef.current.length > 0) return;
     setSavingGlobals(true);
     try {
-      const saved = await backend.saveGlobalVariables(globalDraft, revision);
-      await reloadSettings();
-      setGlobalRevision(saved.revision);
-      setGlobalConflict(null);
-      setGlobalDraft(structuredClone(saved.variables));
-      toast.success("全局变量已保存");
+      const latestRevision = Number(useAppStore.getState().settings.globalVariablesRevision ?? 1) || 1;
+      const saved = await saveGlobalVariables(cloneVariableList(draft), latestRevision);
+      resetGlobalEditor(saved.variables);
     } catch (caught) {
       const message = errorMessage(caught);
       const match = /CONFLICT:(\d+)/.exec(message);
       if (match) {
-        setGlobalConflict(Number(match[1]));
-        toast.error("全局变量已在别处更新");
+        try {
+          await reloadSettings();
+        } catch (reloadError) {
+          toast.error(errorMessage(reloadError));
+        }
+        const remote = variableList(useAppStore.getState().settings.globalVariables);
+        const reconciled = reconcileVariableDraftState(
+          { base: globalBaseRef.current, draft: globalDraftRef.current, conflicts: globalConflictsRef.current },
+          remote,
+        );
+        globalBaseRef.current = cloneVariableList(remote);
+        setGlobalDraftSafe(reconciled.draft);
+        setGlobalConflictsSafe(reconciled.conflicts);
+        if (reconciled.conflicts.length === 0) {
+          // Remote changes were disjoint from local edits; retry once with the
+          // refreshed revision so the merged result is saved.
+          try {
+            const retryRevision = Number(useAppStore.getState().settings.globalVariablesRevision ?? 1) || 1;
+            const saved = await saveGlobalVariables(cloneVariableList(reconciled.draft), retryRevision);
+            resetGlobalEditor(saved.variables);
+          } catch (retryError) {
+            const retryMessage = errorMessage(retryError);
+            toast.error(
+              /CONFLICT:(\d+)/.test(retryMessage) ? "全局变量已在别处更新，请处理冲突" : retryMessage,
+            );
+          }
+        } else {
+          toast.warning("全局变量已在别处更新，请处理冲突");
+        }
       } else {
         toast.error(message);
       }
@@ -235,7 +307,7 @@ export function SettingsDialog() {
                   </select>
                 </Row>
                 <p className="px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
-                  脱敏模式会隐藏敏感请求头、URL 参数、认证信息和请求体；仅元数据只保留方法、地址、状态、耗时与大小。
+                  脱敏模式会隐藏敏感请求头、URL 参数、认证信息和请求体；仅元数据只保留方法、状态码、耗时、响应大小、时间与记录 ID，不保存 URL（协议、主机、路径、查询、片段）、请求名、请求头、请求体、响应内容与断言。
                 </p>
               </Group>
 
@@ -243,26 +315,26 @@ export function SettingsDialog() {
                 <p className="mb-2 px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
                   全局变量对所有请求可用（优先级低于环境与集合），标为加密的值会进入历史脱敏范围。
                 </p>
-                {globalConflict !== null ? (
-                  <div className="mb-2 flex items-center gap-2 rounded-md border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-ui-xs text-amber-500">
-                    <span className="min-w-0 flex-1">配置已在别处更新（最新版本 {globalConflict}）。</span>
-                    <button className="btn h-6 px-2 text-ui-xs" onClick={() => loadGlobalDraft()}>
-                      重新加载
-                    </button>
-                    <button
-                      className="btn h-6 px-2 text-ui-xs"
-                      disabled={savingGlobals}
-                      onClick={() => void saveGlobals(globalConflict)}
-                    >
-                      覆盖远端
-                    </button>
+                {globalConflicts.length > 0 ? (
+                  <div className="mb-2 rounded-md border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-ui-xs text-amber-500">
+                    <div className="min-w-0">
+                      远端全局变量已更新，以下变量与本地草稿冲突：<span className="font-mono break-all">{globalConflicts.join("、")}</span>。其余远端修改已自动合并，冲突解决前无法普通保存。
+                    </div>
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <button className="btn h-6 px-2 text-ui-xs" disabled={savingGlobals} onClick={() => void reloadGlobalRemote()}>
+                        重新加载远端
+                      </button>
+                      <button className="btn h-6 px-2 text-ui-xs" disabled={savingGlobals} onClick={() => void saveGlobals(true)}>
+                        保留我的（覆盖远端）
+                      </button>
+                    </div>
                   </div>
                 ) : null}
-                <VariablesEditor variables={globalDraft} onChange={setGlobalDraft} emptyHint="暂无全局变量" />
+                <VariablesEditor variables={globalDraft} onChange={setGlobalDraftSafe} emptyHint="暂无全局变量" />
                 <div className="mt-2 flex justify-end">
                   <button
                     className="btn btn-primary h-7"
-                    disabled={savingGlobals || Boolean(validateVariables(globalDraft))}
+                    disabled={savingGlobals || Boolean(validateVariables(globalDraft)) || globalConflicts.length > 0}
                     onClick={() => void saveGlobals()}
                   >
                     保存全局变量
@@ -272,7 +344,7 @@ export function SettingsDialog() {
 
               <Group title="备份">
                 <p className="mb-2 px-1 text-ui-xs leading-relaxed text-[var(--text-faint)]">
-                  普通备份会按数量自动轮转；“迁移前备份”是数据库升级前的完整副本，可能包含脱敏前的历史与凭据，仅用于回滚，不会自动删除。
+                  普通备份会按数量自动轮转；恢复操作前会自动生成 pre-restore-* 安全快照；“迁移前备份”是数据库升级前的完整副本，可能包含脱敏前的历史与凭据，仅用于回滚，不会自动删除。
                 </p>
                 <div className="mb-2 flex items-center gap-2">
                   <button className="btn btn-outline h-7" onClick={() => void createBackup()}>
@@ -284,7 +356,10 @@ export function SettingsDialog() {
                 </div>
                 <div className="max-h-[180px] overflow-auto scroll-thin rounded-md border border-[var(--border)]">
                   {backups.map((backup) => (
-                    <div key={backup.path} className="flex items-center gap-2 border-b border-[var(--border)]/60 px-2.5 py-1.5 last:border-0">
+                    <div
+                      key={backup.path}
+                      className={`flex items-center gap-2 border-b border-[var(--border)]/60 px-2.5 py-1.5 last:border-0 ${backup.unreadable ? "opacity-60" : ""}`}
+                    >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 truncate font-mono text-ui-xs text-[var(--text-soft)]">
                           {backup.name}
@@ -293,12 +368,25 @@ export function SettingsDialog() {
                               迁移前
                             </span>
                           ) : null}
+                          {backup.isRestoreSafety ? (
+                            <span
+                              className="rounded bg-sky-400/15 px-1 text-ui-2xs text-sky-500"
+                              title="恢复操作前自动生成的完整数据库快照，不会自动清理"
+                            >
+                              恢复前
+                            </span>
+                          ) : null}
                           {backup.containsLegacyHistory ? (
                             <span
                               className="rounded bg-rose-400/15 px-1 text-ui-2xs text-rose-500"
                               title="含旧版历史记录，可能包含明文秘密"
                             >
                               敏感
+                            </span>
+                          ) : null}
+                          {backup.unreadable ? (
+                            <span className="rounded bg-rose-400/15 px-1 text-ui-2xs text-rose-500" title="备份文件无法读取或已损坏">
+                              无法读取
                             </span>
                           ) : null}
                         </div>
@@ -313,11 +401,16 @@ export function SettingsDialog() {
                       </div>
                       <button
                         className="btn h-6 px-2 text-ui-xs"
+                        disabled={backup.unreadable}
+                        title={backup.unreadable ? "无法读取的备份已禁用" : undefined}
                         onClick={() => {
-                          const sensitive = Boolean(backup.containsLegacyHistory);
+                          if (backup.unreadable) return;
+                          const sensitive = Boolean(
+                            backup.requiresConfirmation ?? (backup.containsLegacyHistory || backup.isMigration),
+                          );
                           const message = sensitive
-                            ? `备份 ${backup.name} 含旧版历史记录，可能包含明文秘密。恢复后旧历史会再次被阻断并要求处置。确定恢复？`
-                            : "恢复此备份？当前数据库会自动备份，然后应用重启。";
+                            ? `备份 ${backup.name} 属于迁移前备份、旧版敏感备份或包含旧版历史记录，可能包含明文秘密，需要显式确认。恢复前会自动生成当前数据库的安全快照；恢复后旧历史会再次被阻断并要求处置。确定恢复？`
+                            : "恢复此备份？恢复前会自动生成当前数据库的安全快照，然后应用重启。";
                           if (window.confirm(message)) void restoreBackup(backup.name, sensitive);
                         }}
                       >
@@ -326,14 +419,17 @@ export function SettingsDialog() {
                       <button
                         className="btn h-6 px-2 text-ui-xs text-[var(--danger)]"
                         title="永久删除"
+                        disabled={backup.unreadable}
                         onClick={() => {
-                          const message = backup.isMigration || backup.containsLegacyHistory
-                            ? `永久删除迁移前备份 ${backup.name}？它是升级前的完整数据库副本，可能包含脱敏前的历史与凭据，删除后无法恢复。`
+                          if (backup.unreadable) return;
+                          const important = backup.isMigration || backup.containsLegacyHistory || backup.isRestoreSafety;
+                          const message = important
+                            ? `永久删除备份 ${backup.name}？它是升级/恢复前的完整数据库副本，可能包含脱敏前的历史与凭据，删除后无法恢复。`
                             : `永久删除备份 ${backup.name}？此操作不可撤销。`;
                           if (!window.confirm(message)) return;
                           if (
-                            (backup.isMigration || backup.containsLegacyHistory) &&
-                            !window.confirm("再次确认：这是唯一的旧库回滚副本，确定永久删除？")
+                            important &&
+                            !window.confirm("再次确认：这是重要的数据库回滚副本，确定永久删除？")
                           ) {
                             return;
                           }
@@ -388,7 +484,7 @@ export function SettingsDialog() {
                         if (update) {
                           setAvailable(update as unknown as AvailableUpdate);
                           toast.success(`发现新版本 v${update.version}`, {
-                            description: "可以下载并安装，安装前会自动备份数据库。",
+                            description: "应用内更新会先备份数据库，备份失败将中止安装。",
                           });
                         } else {
                           setAvailable(null);
@@ -424,30 +520,20 @@ export function SettingsDialog() {
                           setInstalling(true);
                           setProgress("准备备份…");
                           try {
-                            await createBackup();
-                            setProgress("正在下载更新…");
-                            await available.downloadAndInstall((event) => {
-                              if (event.event === "Started") {
-                                setProgress(
-                                  event.data?.contentLength
-                                    ? `开始下载 · ${formatBytes(event.data.contentLength)}`
-                                    : "开始下载…",
-                                );
-                              } else if (event.event === "Progress") {
-                                const total = event.data?.contentLength ?? 0;
-                                const chunk = event.data?.chunkLength ?? 0;
-                                setProgress(
-                                  total > 0
-                                    ? `正在下载 ${Math.min(100, Math.round((chunk / total) * 100))}%`
-                                    : "正在下载…",
-                                );
-                              } else if (event.event === "Finished") {
-                                setProgress("下载完成，正在安装…");
-                              }
+                            const result = await installUpdateWithBackup(available, {
+                              createBackup: () => createBackup(),
+                              onProgress: setProgress,
+                              onInstalled: async () => {
+                                toast.success("更新已安装，正在重启…");
+                                const { relaunch } = await import("@tauri-apps/plugin-process");
+                                await relaunch();
+                              },
                             });
-                            toast.success("更新已安装，正在重启…");
-                            const { relaunch } = await import("@tauri-apps/plugin-process");
-                            await relaunch();
+                            if (result.status === "backup-failed") {
+                              setInstalling(false);
+                              setProgress("");
+                              toast.error("备份失败，已中止更新安装，请检查后重试");
+                            }
                           } catch (error) {
                             setInstalling(false);
                             setProgress("");
@@ -472,7 +558,7 @@ export function SettingsDialog() {
               <Group title="安装方式">
                 <div className="flex items-start gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-ui-xs leading-relaxed text-[var(--text-soft)]">
                   <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-400" />
-                  使用 NSIS 用户级安装，无需管理员权限。升级会保留集合、环境、历史与设置；升级前自动备份数据库。
+                  使用 NSIS 用户级安装，无需管理员权限。升级会保留集合、环境、历史与设置。应用内“下载并安装”会先备份数据库，备份失败会中止安装；从 GitHub Releases 手动下载安装包升级不会自动备份，请先在“数据 → 备份”中手动备份。
                 </div>
               </Group>
               <Group title="更新密钥">

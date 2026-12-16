@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { Command } from "cmdk";
 import { Clock3, FolderPlus, Import, Moon, Plus, Search, Settings, SlidersHorizontal, Sun } from "lucide-react";
 import { useAppStore } from "../store";
+import { historySearchText, historyTitle } from "../lib/historyDisplay";
 
 export function CommandPalette() {
   const open = useAppStore((state) => state.commandOpen);
@@ -72,7 +73,7 @@ export function CommandPalette() {
           {history.length ? (
             <Command.Group heading="最近" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-ui-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--text-faint)]">
               {history.slice(0, 6).map((entry) => (
-                <Item key={entry.id} value={`${entry.method} ${entry.name} ${entry.url}`} onSelect={() => run(() => openHistory(entry))} icon={<Clock3 size={13} />} label={entry.name || entry.url} hint={entry.method} />
+            <Item key={entry.id} value={historySearchText(entry)} onSelect={() => run(() => openHistory(entry))} icon={<Clock3 size={13} />} label={historyTitle(entry)} hint={entry.method} />
               ))}
             </Command.Group>
           ) : null}

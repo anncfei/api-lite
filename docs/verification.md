@@ -1,7 +1,27 @@
-# v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
-日期：2026-12-11
+日期：2026-12-16
 环境：Windows 11 x64、WebView2 158、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.6
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.6_x64-setup.exe`（6,615,981 bytes，6.31 MiB） |
+| SHA-256 | `43BFE71E219AF85CA0B3B8289E8E5858EA23646D918841A6C1B97C14F7D36EB9` |
+| 签名 | `ApiLite_0.2.6_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 114/114、Web 82/82、E2E 12/12（总 208） |
+| 构建门禁 | `npm run verify` 通过；`cargo fmt --check` 通过；`cargo clippy --all-targets`（RUSTFLAGS=`-D warnings`）通过 |
+| 安装验收 | 在 v0.2.5 上 NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion/FileVersion=0.2.6，22,912,512 bytes；既有数据保留 |
+| 数据库 | `user_version=4`，无 schema 迁移；`pre-restore-*` 不参与自动轮转 |
+| 恢复演练 | 备份 `apilite-20261216-025219.db` → 调度恢复返回 `pre-restore-20261216-025219-573.db` → 重启后备份列表含该安全快照且应用正常启动 |
+| 回滚方案 | 卸载 0.2.6 后重装 0.2.5；v4 库结构未变，回滚前保留 `pre-v4-*` 与 `pre-restore-*` 备份 |
+
+- 变量一致性：`variables_apply` 返回 `{ applied, revision }`；环境/集合/全局编辑器采用 base/draft/remote 合并，双方修改同一 key 时才显示冲突；E2E 覆盖弹窗保存与无冲突更新。
+- 隐私契约：metadata 历史不保存 URL/name/headers/body/auth/response/tests/scripts；redacted URL 始终移除 fragment；pending 历史期间拒绝新历史写入。
+- 安全与恢复：secret 值级脱敏覆盖原值、percent-encoding、base64、base64url、JSON 转义，短/空白值被拒绝；脚本 prelude 冻结 API 并保守 taint；恢复先创建并校验 `pre-restore-*` 快照，再调度替换；敏感备份后端强制确认。
+- 生命周期：HTTP 取消以历史提交为单终界，提交前取消清理临时文件、不写历史且只发一次取消错误；WebSocket 连接表使用 generation，旧任务清理不会删除新连接。
+- E2E 覆盖（12 项）：HTTP、变量持久化与草稿冲突、变量校验、URL 历史脱敏、metadata 隐私、备份创建、SSE、HTTP 取消、响应头取消、WS 正常、WS 预算超限、WS 握手取消。
 
 ## v0.2.5
 

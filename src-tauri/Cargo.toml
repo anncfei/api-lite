@@ -1,6 +1,6 @@
 [package]
 name = "apilite"
-version = "0.2.5"
+version = "0.2.6"
 description = "ApiLite — lightweight local API client"
 authors = ["ApiLite"]
 edition = "2021"

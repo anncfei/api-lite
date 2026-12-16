@@ -14,13 +14,23 @@ pub struct Db {
     conn: Arc<Mutex<Connection>>,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariableApplyResult {
+    pub applied: bool,
+    pub revision: Option<u64>,
+}
+
 fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
+fn revision_of(data: &Value) -> u64 {
+    data.get("revision").and_then(Value::as_u64).unwrap_or(1)
+}
+
 fn bump_revision(data: &mut Value) {
-    let current = data.get("revision").and_then(Value::as_u64).unwrap_or(1);
-    data["revision"] = json!(current + 1);
+    data["revision"] = json!(revision_of(data) + 1);
 }
 
 fn new_id() -> String {
@@ -709,7 +719,7 @@ impl Db {
         set: &HashMap<String, String>,
         removed: &[String],
         secret_keys: &[String],
-    ) -> AppResult<bool> {
+    ) -> AppResult<VariableApplyResult> {
         match scope {
             "environment" => {
                 let id = id.ok_or_else(|| AppError::msg("缺少环境 id"))?;
@@ -723,15 +733,22 @@ impl Db {
                     )
                     .optional()?;
                 let Some(raw) = raw else {
-                    return Ok(false);
+                    return Ok(VariableApplyResult {
+                        applied: false,
+                        revision: None,
+                    });
                 };
                 let mut data: Value = serde_json::from_str(&raw)?;
                 decrypt_environment(&mut data)?;
                 if !apply_variable_delta(&mut data, set, removed, secret_keys) {
-                    return Ok(true);
+                    return Ok(VariableApplyResult {
+                        applied: true,
+                        revision: Some(revision_of(&data)),
+                    });
                 }
                 validate_variables(&data)?;
                 bump_revision(&mut data);
+                let revision = revision_of(&data);
                 data["updatedAt"] = json!(now());
                 let mut stored = data;
                 encrypt_environment(&mut stored)?;
@@ -740,7 +757,10 @@ impl Db {
                     params![serde_json::to_string(&stored)?, now(), id],
                 )?;
                 tx.commit()?;
-                Ok(true)
+                Ok(VariableApplyResult {
+                    applied: true,
+                    revision: Some(revision),
+                })
             }
             "collection" => {
                 let id = id.ok_or_else(|| AppError::msg("缺少集合 id"))?;
@@ -754,15 +774,22 @@ impl Db {
                     )
                     .optional()?;
                 let Some(raw) = raw else {
-                    return Ok(false);
+                    return Ok(VariableApplyResult {
+                        applied: false,
+                        revision: None,
+                    });
                 };
                 let mut data: Value = serde_json::from_str(&raw)?;
                 decrypt_environment(&mut data)?;
                 if !apply_variable_delta(&mut data, set, removed, secret_keys) {
-                    return Ok(true);
+                    return Ok(VariableApplyResult {
+                        applied: true,
+                        revision: Some(revision_of(&data)),
+                    });
                 }
                 validate_variables(&data)?;
                 bump_revision(&mut data);
+                let revision = revision_of(&data);
                 data["updatedAt"] = json!(now());
                 let mut stored = data;
                 encrypt_environment(&mut stored)?;
@@ -771,7 +798,10 @@ impl Db {
                     params![serde_json::to_string(&stored)?, now(), id],
                 )?;
                 tx.commit()?;
-                Ok(true)
+                Ok(VariableApplyResult {
+                    applied: true,
+                    revision: Some(revision),
+                })
             }
             "global" => {
                 let mut conn = self.lock()?;
@@ -793,16 +823,7 @@ impl Db {
                 let items = data
                     .as_array_mut()
                     .expect("global variables array was just initialized");
-                if !apply_variable_delta_to_array(items, set, removed, secret_keys) {
-                    return Ok(true);
-                }
-                validate_global_variables(items)?;
-                tx.execute(
-                    "INSERT INTO settings(key, value) VALUES('globalVariables', ?1)
-                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    params![serde_json::to_string(&data)?],
-                )?;
-                let revision: u64 = tx
+                let current_revision: u64 = tx
                     .query_row(
                         "SELECT value FROM settings WHERE key = 'globalVariablesRevision'",
                         [],
@@ -811,13 +832,29 @@ impl Db {
                     .optional()?
                     .and_then(|raw| serde_json::from_str::<u64>(&raw).ok())
                     .unwrap_or(1);
+                if !apply_variable_delta_to_array(items, set, removed, secret_keys) {
+                    return Ok(VariableApplyResult {
+                        applied: true,
+                        revision: Some(current_revision),
+                    });
+                }
+                validate_global_variables(items)?;
+                tx.execute(
+                    "INSERT INTO settings(key, value) VALUES('globalVariables', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![serde_json::to_string(&data)?],
+                )?;
+                let revision = current_revision + 1;
                 tx.execute(
                     "INSERT INTO settings(key, value) VALUES('globalVariablesRevision', ?1)
                      ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    params![serde_json::to_string(&(revision + 1))?],
+                    params![serde_json::to_string(&revision)?],
                 )?;
                 tx.commit()?;
-                Ok(true)
+                Ok(VariableApplyResult {
+                    applied: true,
+                    revision: Some(revision),
+                })
             }
             _ => Err(AppError::msg(format!("未知的变量作用域: {scope}"))),
         }
@@ -902,6 +939,11 @@ impl Db {
         detail_level: &str,
         secret_values: &[String],
     ) -> AppResult<String> {
+        if self.legacy_history_pending()? {
+            return Err(AppError::msg(
+                "LEGACY_HISTORY_PENDING: 旧版历史尚未处置，需先选择清空或降级历史后才能写入新历史",
+            ));
+        }
         let mut data = data;
         crate::privacy::finalize_history(&mut data, detail_level, secret_values);
         let id = data
@@ -1002,14 +1044,18 @@ impl Db {
                 .get("containsLegacyHistory")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let prefix_sensitive =
+                name.starts_with("pre-v3-") || name.starts_with("pre-v4-sensitive-");
             items.push(json!({
                 "name": name,
                 "path": path.to_string_lossy(),
                 "size": meta.len(),
-                "isMigration": name.starts_with("pre-v3-") || name.starts_with("pre-v4-sensitive-"),
-                "isSensitive": name.starts_with("pre-v3-") || name.starts_with("pre-v4-sensitive-") || contains_legacy,
-                "containsLegacyHistory": contains_legacy || name.starts_with("pre-v3-") || name.starts_with("pre-v4-sensitive-"),
-                "requiresConfirmation": contains_legacy || name.starts_with("pre-v3-") || name.starts_with("pre-v4-sensitive-"),
+                "isMigration": prefix_sensitive,
+                "isSensitive": prefix_sensitive || contains_legacy,
+                "containsLegacyHistory": contains_legacy || prefix_sensitive,
+                "requiresConfirmation": backup_requires_confirmation(name, &inspection),
+                "isRestoreSafety": name.starts_with("pre-restore-"),
+                "unreadable": inspection.get("unreadable").and_then(Value::as_bool).unwrap_or(true),
                 "userVersion": inspection.get("userVersion").cloned().unwrap_or(Value::Null),
                 "historyCount": inspection.get("historyCount").cloned().unwrap_or(Value::Null),
                 "modified": meta.modified().ok().map(|t| {
@@ -1021,12 +1067,62 @@ impl Db {
         Ok(items)
     }
 
-    pub fn schedule_restore(&self, paths: &DataPaths, backup: &Path) -> AppResult<()> {
-        if !backup.exists() {
+    /// Validate a restore target, make a consistency snapshot of the current
+    /// database, and only then schedule the restore for the next launch.
+    pub fn schedule_restore_checked(
+        &self,
+        paths: &DataPaths,
+        backup: &Path,
+        acknowledge_legacy: bool,
+    ) -> AppResult<Value> {
+        if !backup.is_file() {
             return Err(AppError::msg("备份文件不存在"));
         }
-        std::fs::write(&paths.restore_marker, backup.to_string_lossy().as_bytes())?;
-        Ok(())
+        let name = backup
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let inspection = inspect_backup(backup);
+        if inspection
+            .get("unreadable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
+            return Err(AppError::msg("备份文件无法读取或已损坏"));
+        }
+        if backup_requires_confirmation(name, &inspection) && !acknowledge_legacy {
+            return Err(AppError::msg(
+                "RESTORE_CONFIRM: 该备份包含旧版历史记录或属于迁移前备份，可能含明文秘密，需要显式确认",
+            ));
+        }
+        let snapshot = self.create_restore_safety_backup(&paths.backups_dir)?;
+        if let Err(err) = std::fs::write(&paths.restore_marker, backup.to_string_lossy().as_bytes())
+        {
+            return Err(AppError::from(err));
+        }
+        Ok(json!({
+            "backup": name,
+            "preRestoreBackup": snapshot.file_name().and_then(|value| value.to_str()).unwrap_or(""),
+        }))
+    }
+
+    fn create_restore_safety_backup(&self, dir: &Path) -> AppResult<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let path = unique_backup_path(dir, "pre-restore-");
+        let escaped = path.to_string_lossy().replace('\'', "''");
+        let conn = self.lock()?;
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        drop(conn);
+        let inspection = inspect_backup(&path);
+        if inspection
+            .get("unreadable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(AppError::msg("无法创建或验证恢复前数据库快照"));
+        }
+        Ok(path)
     }
 
     pub fn schedule_reset(&self, paths: &DataPaths) -> AppResult<()> {
@@ -1129,23 +1225,16 @@ impl Db {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let url = old
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(crate::redact::origin_path_url)
-                    .unwrap_or_default();
                 let degraded = json!({
                     "id": id,
-                    "name": "",
                     "method": method,
-                    "url": url.clone(),
                     "status": old.get("status").cloned().unwrap_or(json!(0)),
                     "statusText": old.get("statusText").cloned().unwrap_or(json!("")),
                     "durationMs": old.get("durationMs").cloned().unwrap_or(json!(0)),
                     "size": old.get("size").cloned().unwrap_or(json!(0)),
                     "createdAt": old.get("createdAt").cloned().unwrap_or(Value::Null),
                     "degraded": true,
-                    "request": {"id": id, "method": old.get("method").cloned().unwrap_or(json!("")), "url": url, "headers": [], "body": {"mode": "none"}},
+                    "request": {"id": id, "method": old.get("method").cloned().unwrap_or(json!("")), "headers": [], "body": {"mode": "none"}},
                     "tests": [],
                 });
                 tx.execute(
@@ -1175,27 +1264,63 @@ impl Db {
 }
 
 fn inspect_backup(path: &Path) -> Value {
+    let unreadable = json!({
+        "unreadable": true,
+        "userVersion": Value::Null,
+        "historyCount": Value::Null,
+        "containsLegacyHistory": false,
+    });
     let Ok(conn) = Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) else {
-        return json!({});
+        return unreadable;
     };
-    let user_version: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap_or(0);
-    let history_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM history", [], |row| row.get(0))
-        .unwrap_or(0);
+    let Ok(user_version) = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+    else {
+        return unreadable;
+    };
+    let Ok(history_count) = conn.query_row("SELECT COUNT(*) FROM history", [], |row| {
+        row.get::<_, i64>(0)
+    }) else {
+        return unreadable;
+    };
     json!({
+        "unreadable": false,
         "userVersion": user_version,
         "historyCount": history_count,
         "containsLegacyHistory": user_version < 4 && history_count > 0,
     })
 }
 
-pub fn inspect_backup_file(path: &Path) -> Value {
-    inspect_backup(path)
+fn backup_requires_confirmation(name: &str, inspection: &Value) -> bool {
+    name.starts_with("pre-v3-")
+        || name.starts_with("pre-v4-sensitive-")
+        || inspection
+            .get("unreadable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        || inspection
+            .get("containsLegacyHistory")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+}
+
+fn unique_backup_path(dir: &Path, prefix: &str) -> PathBuf {
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
+    let mut index = 0u32;
+    loop {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!("-{index}")
+        };
+        let path = dir.join(format!("{prefix}{stamp}{suffix}.db"));
+        if !path.exists() {
+            return path;
+        }
+        index += 1;
+    }
 }
 
 fn validate_global_variables(items: &[Value]) -> AppResult<()> {
@@ -1211,6 +1336,21 @@ fn validate_global_variables(items: &[Value]) -> AppResult<()> {
         }
         if !seen.insert(key.to_string()) {
             return Err(AppError::msg(format!("变量名重复：{key}")));
+        }
+        if item.get("secret").and_then(Value::as_bool) == Some(true) {
+            let value = item.get("value").and_then(Value::as_str).unwrap_or("");
+            if value.trim().is_empty() {
+                return Err(AppError::msg(format!(
+                    "加密变量第 {} 行值不能为空",
+                    index + 1
+                )));
+            }
+            if value.chars().count() < 4 {
+                return Err(AppError::msg(format!(
+                    "加密变量第 {} 行至少需要 4 个字符",
+                    index + 1
+                )));
+            }
         }
     }
     Ok(())
@@ -1445,7 +1585,12 @@ mod tests {
         let list = db.history_list(10, 0, None).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["degraded"], true);
+        assert!(list[0].get("url").is_none());
+        assert!(list[0].get("name").is_none());
+        assert!(list[0]["request"].get("url").is_none());
         let stored = list[0].to_string();
+        assert!(!stored.contains("example.com"), "{stored}");
+        assert!(!stored.contains("/path"), "{stored}");
         assert!(!stored.contains("secret-value"), "{stored}");
         assert!(!stored.contains("top-secret"), "{stored}");
         assert!(!stored.contains("hunter2"), "{stored}");
@@ -1528,21 +1673,24 @@ mod tests {
         let collection = db
             .collection_save(json!({
                 "name": "集合",
-                "variables": [{"id": "v1", "key": "token", "value": "old", "secret": true, "enabled": true}]
+                "variables": [{"id": "v1", "key": "token", "value": "oldvalue", "secret": true, "enabled": true}]
             }))
             .unwrap();
         let collection_id = collection["id"].as_str().unwrap().to_string();
         let mut set = HashMap::new();
-        set.insert("token".to_string(), "new".to_string());
+        set.insert("token".to_string(), "newvalue".to_string());
         set.insert("added".to_string(), "x".to_string());
-        db.variables_apply(
-            "collection",
-            Some(&collection_id),
-            &set,
-            &["removed".to_string()],
-            &[],
-        )
-        .unwrap();
+        let result = db
+            .variables_apply(
+                "collection",
+                Some(&collection_id),
+                &set,
+                &["removed".to_string()],
+                &[],
+            )
+            .unwrap();
+        assert!(result.applied);
+        assert_eq!(result.revision, Some(2));
         let collections = db.collections_list().unwrap();
         let item = collections
             .iter()
@@ -1553,18 +1701,21 @@ mod tests {
             .iter()
             .find(|item| item["key"] == "token")
             .unwrap();
-        assert_eq!(token["value"], "new");
+        assert_eq!(token["value"], "newvalue");
         assert_eq!(token["secret"], true);
         assert!(variables.iter().any(|item| item["key"] == "added"));
 
-        db.variables_apply(
-            "global",
-            None,
-            &HashMap::from([("globalKey".to_string(), "globalValue".to_string())]),
-            &[],
-            &[],
-        )
-        .unwrap();
+        let result = db
+            .variables_apply(
+                "global",
+                None,
+                &HashMap::from([("globalKey".to_string(), "globalValue".to_string())]),
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert!(result.applied);
+        assert_eq!(result.revision, Some(2));
         let settings = db.settings_get().unwrap();
         let globals = settings["globalVariables"].as_array().unwrap();
         assert!(globals.iter().any(|item| item["key"] == "globalKey"));
@@ -1577,12 +1728,16 @@ mod tests {
         let (db, _paths, base) = temp_db("vars-missing");
         let mut set = HashMap::new();
         set.insert("a".to_string(), "1".to_string());
-        assert!(!db
+        let missing_env = db
             .variables_apply("environment", Some("missing"), &set, &[], &[])
-            .unwrap());
-        assert!(!db
+            .unwrap();
+        assert!(!missing_env.applied);
+        assert_eq!(missing_env.revision, None);
+        let missing_collection = db
             .variables_apply("collection", Some("missing"), &set, &[], &[])
-            .unwrap());
+            .unwrap();
+        assert!(!missing_collection.applied);
+        assert_eq!(missing_collection.revision, None);
         drop(db);
         let _ = std::fs::remove_dir_all(base);
     }
@@ -1736,6 +1891,16 @@ mod tests {
         let enabled_empty =
             db.global_variables_save(json!([{"key": " ", "value": "1", "enabled": true}]), None);
         assert!(enabled_empty.is_err());
+        let short_secret = db.global_variables_save(
+            json!([{"key": "token", "value": "abc", "secret": true, "enabled": true}]),
+            None,
+        );
+        assert!(short_secret.is_err());
+        let empty_secret = db.environment_save(json!({
+            "name": "bad secret",
+            "variables": [{"key": "token", "value": "", "secret": true, "enabled": true}]
+        }));
+        assert!(empty_secret.is_err());
         drop(db);
         let _ = std::fs::remove_dir_all(base);
     }
@@ -1816,6 +1981,163 @@ mod tests {
         assert_eq!(item["requiresConfirmation"], true);
         assert_eq!(item["isSensitive"], true);
         assert_eq!(item["userVersion"], 4);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn variables_apply_reports_current_revision_without_changes() {
+        let (db, _paths, base) = temp_db("vars-revision");
+        let env = db
+            .environment_save(json!({"name": "e", "variables": []}))
+            .unwrap();
+        let id = env["id"].as_str().unwrap();
+        let result = db
+            .variables_apply("environment", Some(id), &HashMap::new(), &[], &[])
+            .unwrap();
+        assert!(result.applied);
+        assert_eq!(result.revision, Some(1));
+        let result = db
+            .variables_apply(
+                "environment",
+                Some(id),
+                &HashMap::from([("a".to_string(), "1".to_string())]),
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(result.revision, Some(2));
+        let result = db
+            .variables_apply(
+                "environment",
+                Some("missing"),
+                &HashMap::from([("a".to_string(), "1".to_string())]),
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert!(!result.applied);
+        assert_eq!(result.revision, None);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn history_add_rejects_while_legacy_history_pending() {
+        let base = std::env::temp_dir().join(format!("apilite-db-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = DataPaths::from_base(base.clone()).unwrap();
+        {
+            let conn = Connection::open(&paths.db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE collections(id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE requests(id TEXT PRIMARY KEY, collection_id TEXT, folder_id TEXT, name TEXT, data TEXT, sort_order INTEGER, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE environments(id TEXT PRIMARY KEY, name TEXT, data TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE history(id TEXT PRIMARY KEY, data TEXT, created_at TEXT);
+                 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO history(id, data, created_at) VALUES('h1', '{\"method\":\"GET\",\"url\":\"https://example.com\"}', '2026-01-01');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&paths.db_path, &paths).unwrap();
+        assert!(db.legacy_history_pending().unwrap());
+        let err = db
+            .history_add(
+                json!({"method": "GET", "url": "https://example.com/new"}),
+                "redacted",
+                &[],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("LEGACY_HISTORY_PENDING"), "{err}");
+        db.resolve_legacy_history("clear").unwrap();
+        assert!(!db.legacy_history_pending().unwrap());
+        db.history_add(
+            json!({"method": "GET", "url": "https://example.com/new"}),
+            "redacted",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(db.history_list(10, 0, None).unwrap().len(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn restore_creates_safety_backup_and_requires_confirmation_for_sensitive() {
+        let (db, paths, base) = temp_db("restore-safety");
+        db.history_add(
+            json!({"method": "GET", "url": "https://example.com/current"}),
+            "redacted",
+            &[],
+        )
+        .unwrap();
+        let backup = db.backup_sensitive(&paths.backups_dir).unwrap();
+        let name = backup.file_name().unwrap().to_str().unwrap().to_string();
+        let error = db
+            .schedule_restore_checked(&paths, &backup, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("RESTORE_CONFIRM"), "{error}");
+        assert!(!paths.restore_marker.exists());
+        let scheduled = db.schedule_restore_checked(&paths, &backup, true).unwrap();
+        assert_eq!(scheduled["backup"], name);
+        assert!(paths.restore_marker.exists());
+        let safety = scheduled["preRestoreBackup"].as_str().unwrap().to_string();
+        assert!(safety.starts_with("pre-restore-"));
+        let safety_path = paths.backups_dir.join(&safety);
+        assert!(safety_path.exists());
+        let listed = Db::list_backups(&paths.backups_dir).unwrap();
+        let item = listed.iter().find(|item| item["name"] == safety).unwrap();
+        assert_eq!(item["isRestoreSafety"], true);
+        assert_eq!(item["requiresConfirmation"], false);
+        assert_eq!(item["unreadable"], false);
+        // Normal pruning keeps pre-restore safety snapshots.
+        for index in 0..12 {
+            std::fs::write(
+                paths
+                    .backups_dir
+                    .join(format!("apilite-20260101-0000{index:02}.db")),
+                b"x",
+            )
+            .unwrap();
+        }
+        Db::prune_backups(&paths.backups_dir, 2).unwrap();
+        assert!(safety_path.exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn restore_rejects_corrupt_and_prefix_sensitive_backups() {
+        let (db, paths, base) = temp_db("restore-corrupt");
+        std::fs::create_dir_all(&paths.backups_dir).unwrap();
+        let corrupt = paths.backups_dir.join("apilite-corrupt.db");
+        std::fs::write(&corrupt, b"not a database").unwrap();
+        let error = db
+            .schedule_restore_checked(&paths, &corrupt, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("无法读取") || error.contains("损坏"),
+            "{error}"
+        );
+        let seeded = db.backup_sensitive(&paths.backups_dir).unwrap();
+        let error = db
+            .schedule_restore_checked(&paths, &seeded, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("RESTORE_CONFIRM"), "{error}");
+        assert!(!paths.restore_marker.exists());
+        let listed = Db::list_backups(&paths.backups_dir).unwrap();
+        let corrupted = listed
+            .iter()
+            .find(|item| item["name"] == "apilite-corrupt.db")
+            .unwrap();
+        assert_eq!(corrupted["unreadable"], true);
+        assert_eq!(corrupted["requiresConfirmation"], true);
+        assert_eq!(corrupted["isRestoreSafety"], false);
         drop(db);
         let _ = std::fs::remove_dir_all(base);
     }

@@ -208,3 +208,112 @@ describe("buildSendArgs", () => {
     expect(result.url).toBe("{{disabled}}/x");
   });
 });
+
+describe("secret provenance and precedence", () => {
+  const collection = (variables: Environment["variables"]) => ({
+    id: "c1",
+    name: "集合",
+    variables,
+    createdAt: "",
+    updatedAt: "",
+  });
+  const envWith = (variables: Environment["variables"]): Environment => ({
+    ...environment,
+    variables,
+  });
+
+  it("uses env secret over a collection non-secret with the same name", () => {
+    const result = buildSendArgs(
+      makeRequest({
+        url: "https://example.com/api?token={{token}}",
+        headers: [{ key: "X-Note", value: "collection-public-value", enabled: true }],
+      }),
+      {
+        environment: envWith([{ id: "e", key: "token", value: "env-secret-value", enabled: true, secret: true }]),
+        collection: collection([
+          { id: "c", key: "token", value: "collection-public-value", enabled: true, secret: false },
+        ]),
+      },
+    );
+    expect(result.url).toContain("env-secret-value");
+    expect(result.safeRequest?.url).not.toContain("env-secret-value");
+    expect(result.secretValues).toEqual(["env-secret-value"]);
+    expect(result.safeRequest?.headers.find((item) => item.key === "X-Note")?.value).toBe("collection-public-value");
+  });
+
+  it("uses runtime secret over an env non-secret with the same name", () => {
+    const result = buildSendArgs(makeRequest({ url: "https://example.com/api?token={{token}}" }), {
+      environment: envWith([{ id: "e", key: "token", value: "env-public-value", enabled: true, secret: false }]),
+      runtime: { token: "runtime-secret-value" },
+      runtimeSecrets: { token: true },
+    });
+    expect(result.url).toContain("runtime-secret-value");
+    expect(result.secretValues).toEqual(["runtime-secret-value"]);
+    expect(result.safeRequest?.url).not.toContain("runtime-secret-value");
+  });
+
+  it("does not treat a shadowed global secret as effective", () => {
+    const result = buildSendArgs(
+      makeRequest({
+        url: "https://example.com/api?token={{token}}",
+        headers: [{ key: "X-Global", value: "global-secret-value", enabled: true }],
+      }),
+      {
+        globals: [{ key: "token", value: "global-secret-value", enabled: true, secret: true }],
+        collection: collection([
+          { id: "c", key: "token", value: "collection-public-value", enabled: true, secret: false },
+        ]),
+      },
+    );
+    expect(result.url).toContain("collection-public-value");
+    expect(result.secretValues).toEqual([]);
+    expect(result.safeRequest?.url).toBe(result.url);
+    expect(result.safeRequest?.headers.find((item) => item.key === "X-Global")?.value).toBe("global-secret-value");
+  });
+
+  it("redacts header keys and values that reference a secret, including auth keys", () => {
+    const result = buildSendArgs(
+      makeRequest({
+        headers: [{ key: "X-{{token}}", value: "{{token}}", enabled: true }],
+        auth: { type: "apikey", key: "{{token}}", value: "literal-value", addTo: "header" },
+      }),
+      {
+        environment: envWith([{ id: "e", key: "token", value: "header-secret-value", enabled: true, secret: true }]),
+      },
+    );
+    expect(result.safeRequest?.headers.every((item) => !item.key.includes("header-secret-value"))).toBe(true);
+    expect(JSON.stringify(result.safeRequest)).not.toContain("header-secret-value");
+  });
+
+  it("handles short secret references through taint without value over-redaction", () => {
+    const result = buildSendArgs(
+      makeRequest({
+        url: "https://example.com/api?x=1",
+        headers: [{ key: "X-Short", value: "{{token}}", enabled: true }],
+      }),
+      {
+        environment: envWith([{ id: "e", key: "token", value: "a", enabled: true, secret: true }]),
+      },
+    );
+    expect(result.secretValues).toEqual([]);
+    expect(result.safeRequest?.headers.find((item) => item.key.toLowerCase() === "x-short")?.value).toBe("[REDACTED]");
+    expect(result.safeRequest?.url).toBe("https://example.com/api?x=1");
+  });
+
+  it("scrubs encoded secret variants from free-form request fields", () => {
+    const secret = "tok en/值";
+    const encoded = encodeURIComponent(secret);
+    const base64 = btoa(unescape(encodeURIComponent(secret)));
+    const result = buildSendArgs(
+      makeRequest({
+        url: "https://example.com/api",
+        body: { ...emptyBody(), mode: "json", content: `{"a":"x","b":"${encoded}","c":"${base64}"}`, contentType: "application/json" },
+      }),
+      { environment: envWith([{ id: "e", key: "token", value: secret, enabled: true, secret: true }]) },
+    );
+    const serialized = JSON.stringify(result.safeRequest);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain(encoded);
+    expect(serialized).not.toContain(base64);
+  });
+});

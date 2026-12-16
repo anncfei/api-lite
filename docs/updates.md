@@ -147,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\with-msvc.ps1 npx ta
 
 ## 6. 回滚与故障
 
-- 更新前自动备份数据库到 `backups/`；恢复在设置 → 数据 → 备份。
+- **应用内更新**在下载安装前自动备份数据库到 `backups/`，备份失败会中止安装；手动运行安装包升级不会自动备份，请先自行备份（设置 → 数据 → 备份）。恢复在设置 → 数据 → 备份，每次恢复前会先创建当前库的 `pre-restore-*` 一致性快照，快照失败则中止恢复。
 - `allowDowngrades=false`；Tauri 不允许自动降级，需要降级时手动运行旧安装包（不会自动回滚）。
 - 更新失败常见原因：
   - feed 版本不高于当前；

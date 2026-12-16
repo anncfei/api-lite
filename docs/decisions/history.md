@@ -1,7 +1,7 @@
 # ADR-0002：历史记录隐私分级与旧数据迁移
 
-- 状态：已接受（v0.2.3 修订）
-- 日期：2026-12-09（v0.2.2）；2026-12-10（v0.2.3）
+- 状态：已接受（v0.2.6 修订）
+- 日期：2026-12-09（v0.2.2）；2026-12-10（v0.2.3）；2026-12-15（v0.2.5）；2026-12-16（v0.2.6）
 
 ## 背景
 
@@ -14,7 +14,7 @@ v0.2.3 计划支持历史重放，因此不能简单删除 history；需要在�
 新增设置 `historyDetailLevel`：
 
 - `redacted`（默认）：保留请求骨架，敏感值打码。
-- `metadata`：只保留 method/url/status/duration/size/contentType/tests，不保存 headers/body/response preview。
+- `metadata`：只保留非敏感标量元数据（`id`、`method`、`status`、`statusText`、`durationMs`、`size`、`contentType`、`createdAt` 等），不保存 URL（host/path/query/fragment）、名称、headers、body、response、脚本或测试结果。
 
 不提供 `full`。需要完整请求的用户应在发送前手动导出；v0.3 再评估“完整详情 + 加密”的方案。
 
@@ -108,3 +108,11 @@ refresh_token, id_token, api_key, apikey, key, session, signature, sign
   - 显式创建 `backups/pre-v4-sensitive-*.db` 旧库副本后再处理。
 - 迁移不自动复制旧库到普通备份，不把含旧历史数据库加入普通轮转；`pre-v4-sensitive-*` 仅在明确确认和删除时清理。
 - 恢复含旧历史的备份需要显式确认；旧备份恢复后仍按 v4 迁移规则处理。
+
+### v0.2.6：metadata 隐私契约、fragment 与 pending 期写入
+
+- `metadata` 档位在 `redact_history` 中只保留标量元数据：删除顶层 `url`、`name`、`response`、`tests`、`headers`、`body`、`auth`、`scripts`、`cookies`，`request` 归一为 `{id, method}`，不再保存 host/path/query/fragment；未知档位仍回退到更严格的 metadata 规则。
+- `redact_url` 始终移除 fragment（包括无法完整解析 URL 的 best-effort `#` 截断），避免 `#access_token=...` 绕过查询参数脱敏；redacted 档位保留 scheme/host/path 与非敏感 query。
+- 旧历史 pending 期间 `history_add` 返回 `LEGACY_HISTORY_PENDING` 并拒绝写入，Done 通过 `historyError` 提示；`resolve_legacy_history("clear"/"downgrade")` 只处理 pending 期已存在的旧行，处置完成后才恢复新历史写入。
+- 降级旧行同样移除 URL/path/fragment/name，仅保留 method/id/status 等最小元数据；不再把 `origin_path_url` 写入降级行。
+- v0.2.5 已落库的 metadata 行不追溯改写；新版本只保证新写入与后续降级符合新契约，并在 UI 中以无 URL/name 的安全兜底展示与搜索。`LegacyHistoryDialog` 文案同步说明 metadata 保留的标量与处置动作。
