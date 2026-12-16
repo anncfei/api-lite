@@ -40,7 +40,7 @@ export function WsPanel() {
   const connecting = ws.connecting;
 
   return (
-    <Modal onClose={() => setOpen(false)} title="WebSocket 调试" subtitle="连接、收发消息、检查帧与连接状态" width="max-w-4xl">
+    <Modal onClose={() => setOpen(false)} title="WebSocket 调试" subtitle="连接、收发消息、检查帧与连接状态" size="2xl">
       <div className="flex h-[560px] flex-col">
         <div className="flex items-center gap-1.5">
           <input className="input h-8 flex-1 font-mono text-ui-sm" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="wss://example.com/socket" />

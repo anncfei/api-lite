@@ -2,11 +2,13 @@ import { AlertTriangle, Database, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { useAppStore } from "../store";
 import { backend, errorMessage } from "../lib/ipc";
+import { useConfirm } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 
 export function LegacyHistoryDialog() {
   const legacy = useAppStore((state) => state.legacyHistory);
   const resolveLegacyHistory = useAppStore((state) => state.resolveLegacyHistory);
+  const { confirm } = useConfirm();
 
   if (!legacy?.pending) return null;
 
@@ -23,8 +25,8 @@ export function LegacyHistoryDialog() {
     <Modal
       title="检测到旧版历史记录"
       subtitle="升级前需要明确处理这些数据，应用不会静默打开或自动清理"
-      onClose={() => undefined}
-      width="max-w-xl"
+      size="md"
+      dismissible={false}
     >
       <div className="space-y-4">
         <div className="flex gap-3 rounded-lg border border-amber-400/30 bg-amber-400/5 px-3 py-3">
@@ -41,14 +43,21 @@ export function LegacyHistoryDialog() {
         <div className="space-y-2">
           <button
             className="btn btn-primary h-auto w-full items-start justify-start gap-3 py-2.5 text-left"
-            onClick={() => {
-              if (window.confirm("清空全部旧版历史？这会删除所有旧版历史记录，不可恢复，且会执行 VACUUM 磁盘擦除。")) {
-                void resolveLegacyHistory("clear").then(
+            onClick={() =>
+              void (async () => {
+                const confirmed = await confirm({
+                  title: "清空全部旧版历史？",
+                  message: "这会删除所有旧版历史记录，不可恢复，且会执行 VACUUM 磁盘擦除。",
+                  confirmLabel: "清空",
+                  tone: "danger",
+                });
+                if (!confirmed) return;
+                await resolveLegacyHistory("clear").then(
                   () => toast.success("旧历史已清空"),
                   (error) => toast.error(errorMessage(error)),
                 );
-              }
-            }}
+              })()
+            }
           >
             <ShieldAlert size={16} className="mt-0.5 shrink-0" />
             <span>
@@ -59,18 +68,22 @@ export function LegacyHistoryDialog() {
 
           <button
             className="btn h-auto w-full items-start justify-start gap-3 py-2.5 text-left"
-            onClick={() => {
-              if (
-                window.confirm(
-                  "将全部旧版历史改写为最小元数据（仅保留方法、状态码、耗时、响应大小、时间与记录 ID，不保留 URL、请求名、请求头、请求体、响应与断言）？此操作不可恢复。",
-                )
-              ) {
-                void resolveLegacyHistory("downgrade").then(
+            onClick={() =>
+              void (async () => {
+                const confirmed = await confirm({
+                  title: "降级为仅元数据？",
+                  message:
+                    "将全部旧版历史改写为最小元数据（仅保留方法、状态码、耗时、响应大小、时间与记录 ID，不保留 URL、请求名、请求头、请求体、响应与断言）？此操作不可恢复。",
+                  confirmLabel: "降级",
+                  tone: "warning",
+                });
+                if (!confirmed) return;
+                await resolveLegacyHistory("downgrade").then(
                   () => toast.success("旧历史已降级"),
                   (error) => toast.error(errorMessage(error)),
                 );
-              }
-            }}
+              })()
+            }
           >
             <Database size={16} className="mt-0.5 shrink-0" />
             <span>

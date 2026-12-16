@@ -13,6 +13,7 @@ import {
 } from "../lib/variableDrafts";
 import { validateVariables } from "../lib/variables";
 import type { KeyValue } from "../types";
+import { useConfirm } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { VariablesEditor } from "./VariablesEditor";
@@ -47,6 +48,7 @@ export function SettingsDialog() {
   const resetData = useAppStore((state) => state.resetData);
   const reloadSettings = useAppStore((state) => state.reloadSettings);
   const saveGlobalVariables = useAppStore((state) => state.saveGlobalVariables);
+  const { confirm } = useConfirm();
   const [section, setSection] = useState<Section>("general");
   const [available, setAvailable] = useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = useState(false);
@@ -176,7 +178,7 @@ export function SettingsDialog() {
   if (!open) return null;
 
   return (
-    <Modal onClose={() => setOpen(false)} title="设置" subtitle="本地优先，所有数据保存在你的电脑上" width="max-w-4xl">
+    <Modal onClose={() => setOpen(false)} title="设置" subtitle="本地优先，所有数据保存在你的电脑上" size="2xl">
       <div className="flex min-h-[480px] gap-4">
         <div className="w-[160px] shrink-0 border-r border-[var(--border)] pr-3">
           {sections.map((item) => {
@@ -404,14 +406,23 @@ export function SettingsDialog() {
                         disabled={backup.unreadable}
                         title={backup.unreadable ? "无法读取的备份已禁用" : undefined}
                         onClick={() => {
-                          if (backup.unreadable) return;
-                          const sensitive = Boolean(
-                            backup.requiresConfirmation ?? (backup.containsLegacyHistory || backup.isMigration),
-                          );
-                          const message = sensitive
-                            ? `备份 ${backup.name} 属于迁移前备份、旧版敏感备份或包含旧版历史记录，可能包含明文秘密，需要显式确认。恢复前会自动生成当前数据库的安全快照；恢复后旧历史会再次被阻断并要求处置。确定恢复？`
-                            : "恢复此备份？恢复前会自动生成当前数据库的安全快照，然后应用重启。";
-                          if (window.confirm(message)) void restoreBackup(backup.name, sensitive);
+                          void (async () => {
+                            if (backup.unreadable) return;
+                            const sensitive = Boolean(
+                              backup.requiresConfirmation ?? (backup.containsLegacyHistory || backup.isMigration),
+                            );
+                            const message = sensitive
+                              ? `备份 ${backup.name} 属于迁移前备份、旧版敏感备份或包含旧版历史记录，可能包含明文秘密，需要显式确认。恢复前会自动生成当前数据库的安全快照；恢复后旧历史会再次被阻断并要求处置。确定恢复？`
+                              : "恢复此备份？恢复前会自动生成当前数据库的安全快照，然后应用重启。";
+                            const confirmed = await confirm({
+                              title: "恢复备份？",
+                              message,
+                              detail: backup.name,
+                              confirmLabel: "恢复",
+                              tone: sensitive ? "danger" : "warning",
+                            });
+                            if (confirmed) await restoreBackup(backup.name, sensitive);
+                          })();
                         }}
                       >
                         恢复
@@ -421,19 +432,32 @@ export function SettingsDialog() {
                         title="永久删除"
                         disabled={backup.unreadable}
                         onClick={() => {
-                          if (backup.unreadable) return;
-                          const important = backup.isMigration || backup.containsLegacyHistory || backup.isRestoreSafety;
-                          const message = important
-                            ? `永久删除备份 ${backup.name}？它是升级/恢复前的完整数据库副本，可能包含脱敏前的历史与凭据，删除后无法恢复。`
-                            : `永久删除备份 ${backup.name}？此操作不可撤销。`;
-                          if (!window.confirm(message)) return;
-                          if (
-                            important &&
-                            !window.confirm("再次确认：这是重要的数据库回滚副本，确定永久删除？")
-                          ) {
-                            return;
-                          }
-                          void deleteBackup(backup.name);
+                          void (async () => {
+                            if (backup.unreadable) return;
+                            const important = backup.isMigration || backup.containsLegacyHistory || backup.isRestoreSafety;
+                            const message = important
+                              ? `永久删除备份 ${backup.name}？它是升级/恢复前的完整数据库副本，可能包含脱敏前的历史与凭据，删除后无法恢复。`
+                              : `永久删除备份 ${backup.name}？此操作不可撤销。`;
+                            const confirmed = await confirm({
+                              title: "删除备份？",
+                              message,
+                              detail: backup.name,
+                              confirmLabel: "删除",
+                              tone: "danger",
+                            });
+                            if (!confirmed) return;
+                            if (important) {
+                              const again = await confirm({
+                                title: "再次确认删除重要备份？",
+                                message: "再次确认：这是重要的数据库回滚副本，确定永久删除？",
+                                detail: backup.name,
+                                confirmLabel: "永久删除",
+                                tone: "danger",
+                              });
+                              if (!again) return;
+                            }
+                            await deleteBackup(backup.name);
+                          })();
                         }}
                       >
                         <Trash2 size={11} />
@@ -453,7 +477,15 @@ export function SettingsDialog() {
                   <button
                     className="btn h-7 shrink-0 border border-[var(--danger)]/30 text-[var(--danger)]"
                     onClick={() => {
-                      if (window.confirm("确定清空所有本地数据？此操作不可撤销。")) void resetData();
+                      void (async () => {
+                        const confirmed = await confirm({
+                          title: "清空所有本地数据？",
+                          message: "确定清空所有本地数据？此操作不可撤销。",
+                          confirmLabel: "清空",
+                          tone: "danger",
+                        });
+                        if (confirmed) await resetData();
+                      })();
                     }}
                   >
                     <Trash2 size={12} /> 清空

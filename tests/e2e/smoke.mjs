@@ -76,12 +76,11 @@ try {
   const title = await page.title();
   if (!title.includes("ApiLite")) throw new Error(`Unexpected title: ${title}`);
   await page.waitForTimeout(1200);
-  const legacyButton = page.getByRole("button", { name: /清空历史/ });
+  const legacyButton = page.getByRole("button", { name: /清空历史（推荐）/ });
   if (await legacyButton.isVisible().catch(() => false)) {
-    await page.evaluate(() => {
-      window.confirm = () => true;
-    });
     await legacyButton.click();
+    const legacyConfirm = page.getByRole("dialog", { name: "清空全部旧版历史？" });
+    await legacyConfirm.getByRole("button", { name: "清空", exact: true }).click();
     await legacyButton.waitFor({ state: "hidden", timeout: 10000 });
   }
 
@@ -115,11 +114,11 @@ try {
     { timeout: 15000 },
   );
   await page.locator('button[title="管理环境"]').click();
-  const envModal = page.locator("div.fixed.inset-0.z-50");
+  const envModal = page.getByRole("dialog", { name: "环境变量" });
   await envModal.waitFor({ state: "visible", timeout: 10000 });
   await page.waitForFunction(
     (needle) => {
-      const modal = document.querySelector("div.fixed.inset-0.z-50");
+      const modal = document.querySelector('[role="dialog"]');
       if (!modal) return false;
       const names = [...modal.querySelectorAll('input[placeholder="name"]')].map((input) => input.value);
       const values = [...modal.querySelectorAll('input[placeholder="value"]')].map((input) => input.value);
@@ -150,7 +149,7 @@ try {
   console.log("Variable persistence and draft conflict smoke: ok");
 
   await page.locator('button[title="管理环境"]').click();
-  const modal = page.locator("div.fixed.inset-0.z-50");
+  const modal = page.getByRole("dialog", { name: "环境变量" });
   await modal.getByRole("button", { name: "添加变量" }).click();
   await modal.locator('input[placeholder="name"]').last().fill("baseUrl");
   await modal.getByText("变量名重复：baseUrl").waitFor({ state: "visible", timeout: 10000 });
@@ -176,7 +175,7 @@ try {
   console.log("History redaction smoke: ok");
 
   await page.locator('button[title="设置"]').click();
-  const settingsModal = page.locator("div.fixed.inset-0.z-50");
+  const settingsModal = page.getByRole("dialog", { name: "设置" });
   await settingsModal.getByRole("button", { name: "数据", exact: true }).click();
   await settingsModal.locator('select:has(option[value="metadata"])').selectOption("metadata");
   await page.waitForFunction(async () => {
@@ -215,13 +214,24 @@ try {
   console.log("Metadata privacy smoke: ok");
 
   await page.locator('button[title="设置"]').click();
-  const settingsAgain = page.locator("div.fixed.inset-0.z-50");
+  const settingsAgain = page.getByRole("dialog", { name: "设置" });
   await settingsAgain.getByRole("button", { name: "数据", exact: true }).click();
   await settingsAgain.locator('select:has(option[value="metadata"])').selectOption("redacted");
   await page.waitForTimeout(350);
   await settingsAgain.getByRole("button", { name: "立即备份", exact: true }).click();
   await page.waitForFunction(() => document.body.innerText.includes("备份完成"), undefined, { timeout: 15000 });
+  // 嵌套确认弹窗：Escape 只关闭最上层，设置弹窗仍保留；确认弹窗按钮可聚焦。
+  await settingsAgain.getByTitle("永久删除").first().click();
+  const nestedConfirm = page.getByRole("dialog", { name: "删除备份？" });
+  await nestedConfirm.waitFor({ state: "visible", timeout: 10000 });
   await page.keyboard.press("Escape");
+  await nestedConfirm.waitFor({ state: "hidden", timeout: 10000 });
+  if (!(await settingsAgain.isVisible())) throw new Error("Escaping a confirm dialog closed the settings dialog behind it");
+  await page.keyboard.press("Escape");
+  await settingsAgain.waitFor({ state: "hidden", timeout: 10000 });
+  const settingsFocusRestored = await page.evaluate(() => document.activeElement?.getAttribute("title") === "设置");
+  if (!settingsFocusRestored) throw new Error("Closing the settings dialog did not restore focus to its trigger");
+  console.log("Dialog stack and focus smoke: ok");
   console.log("Backup creation smoke: ok");
 
   await newRequest(`http://127.0.0.1:${httpPort}/sse`);
@@ -266,7 +276,40 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("连接中"), undefined, { timeout: 5000 });
   await page.getByRole("button", { name: "断开", exact: true }).click();
   await page.waitForFunction(() => document.body.innerText.includes("未连接"), undefined, { timeout: 10000 });
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "WebSocket 调试" }).waitFor({ state: "hidden", timeout: 10000 });
   console.log("WebSocket handshake cancel smoke: ok");
+
+  // 历史清空必须先确认；取消、X、Escape 都不能提前清空。
+  await page.getByRole("button", { name: "历史", exact: true }).click();
+  await page.locator('button:has-text("清空")').filter({ hasText: /^清空$/ }).first().click();
+  const clearConfirm = page.getByRole("dialog", { name: "清空历史记录？" });
+  await clearConfirm.waitFor({ state: "visible", timeout: 10000 });
+  const countBefore = await page.evaluate(async () =>
+    (await window.__TAURI_INTERNALS__.invoke("history_list", { limit: 100, offset: 0, query: null })).length,
+  );
+  await page.waitForTimeout(300);
+  const countWhileOpen = await page.evaluate(async () =>
+    (await window.__TAURI_INTERNALS__.invoke("history_list", { limit: 100, offset: 0, query: null })).length,
+  );
+  if (countBefore === 0 || countWhileOpen !== countBefore) {
+    throw new Error(`History cleared before confirmation: before=${countBefore} whileOpen=${countWhileOpen}`);
+  }
+  await clearConfirm.getByRole("button", { name: "取消", exact: true }).click();
+  await clearConfirm.waitFor({ state: "hidden", timeout: 10000 });
+  const countAfterCancel = await page.evaluate(async () =>
+    (await window.__TAURI_INTERNALS__.invoke("history_list", { limit: 100, offset: 0, query: null })).length,
+  );
+  if (countAfterCancel !== countBefore) throw new Error(`Cancelling history clear still changed history: ${countBefore} -> ${countAfterCancel}`);
+  await page.locator('button:has-text("清空")').filter({ hasText: /^清空$/ }).first().click();
+  const clearConfirmAgain = page.getByRole("dialog", { name: "清空历史记录？" });
+  await clearConfirmAgain.getByRole("button", { name: "清空", exact: true }).click();
+  await page.waitForFunction(
+    async () => (await window.__TAURI_INTERNALS__.invoke("history_list", { limit: 100, offset: 0, query: null })).length === 0,
+    undefined,
+    { timeout: 15000 },
+  );
+  console.log("History clear confirmation smoke: ok");
 
   await page.screenshot({ path: "shots/e2e-smoke.png", fullPage: false });
   console.log("E2E_OK");

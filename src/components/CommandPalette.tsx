@@ -1,8 +1,9 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Command } from "cmdk";
 import { Clock3, FolderPlus, Import, Moon, Plus, Search, Settings, SlidersHorizontal, Sun } from "lucide-react";
 import { useAppStore } from "../store";
 import { historySearchText, historyTitle } from "../lib/historyDisplay";
+import { Modal } from "./Modal";
 
 export function CommandPalette() {
   const open = useAppStore((state) => state.commandOpen);
@@ -19,19 +20,6 @@ export function CommandPalette() {
   const updateSettings = useAppStore((state) => state.updateSettings);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 30);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, setOpen]);
-
   if (!open) return null;
 
   const run = (action: () => void) => {
@@ -40,11 +28,11 @@ export function CommandPalette() {
   };
 
   return (
-    <div className="fade-in fixed inset-0 z-[60] flex items-start justify-center bg-black/50 px-4 pt-[14vh] backdrop-blur-[2px]" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
-      <Command label="命令面板" className="panel slide-up w-full max-w-[560px] overflow-hidden shadow-2xl" loop>
+    <Modal align="top" size="md" hideHeader zLevel="palette" ariaLabel="命令面板" bodyClassName="overflow-hidden p-0" onClose={() => setOpen(false)}>
+      <Command label="命令面板" className="w-full overflow-hidden" loop>
         <div className="flex items-center gap-2 border-b border-[var(--border)] px-3.5">
           <Search size={14} className="shrink-0 text-[var(--text-faint)]" />
-          <Command.Input ref={inputRef} placeholder="搜索请求或输入命令…" className="h-11 min-w-0 flex-1 bg-transparent text-ui-base text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]" />
+          <Command.Input ref={inputRef} data-autofocus placeholder="搜索请求或输入命令…" className="h-11 min-w-0 flex-1 bg-transparent text-ui-base text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]" />
           <kbd className="kbd">Esc</kbd>
         </div>
         <Command.List className="max-h-[380px] overflow-auto scroll-thin p-1.5">
@@ -79,7 +67,7 @@ export function CommandPalette() {
           ) : null}
         </Command.List>
       </Command>
-    </div>
+    </Modal>
   );
 }
 
