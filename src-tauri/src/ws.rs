@@ -5,7 +5,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http::header::{HeaderName, HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
@@ -35,14 +35,27 @@ fn web_socket_config() -> WebSocketConfig {
 }
 
 struct WsConn {
+    generation: u64,
     token: CancellationToken,
     sender: mpsc::Sender<Message>,
+    queued: Arc<AtomicUsize>,
+}
+
+/// Per-connection state returned by [`WsManager::begin`].
+///
+/// `generation` identifies a connection attempt. Task cleanup and scoped
+/// closes only touch the manager entry while `(id, generation)` still match,
+/// so a finished older task can never remove a newer connection that reused
+/// the same id.
+pub struct WsSession {
+    pub generation: u64,
     queued: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Default)]
 pub struct WsManager {
     conns: Arc<Mutex<HashMap<String, WsConn>>>,
+    next_generation: Arc<AtomicU64>,
 }
 
 impl WsManager {
@@ -50,11 +63,16 @@ impl WsManager {
         Self::default()
     }
 
+    fn next_generation(&self) -> u64 {
+        self.next_generation.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     pub fn begin(
         &self,
         id: &str,
         token: &CancellationToken,
-    ) -> (mpsc::Receiver<Message>, Arc<AtomicUsize>) {
+    ) -> (mpsc::Receiver<Message>, WsSession) {
+        let generation = self.next_generation();
         let (sender, receiver) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
         let queued = Arc::new(AtomicUsize::new(0));
         if let Ok(mut map) = self.conns.lock() {
@@ -64,33 +82,41 @@ impl WsManager {
             map.insert(
                 id.to_string(),
                 WsConn {
+                    generation,
                     token: token.clone(),
                     sender,
                     queued: queued.clone(),
                 },
             );
         }
-        (receiver, queued)
+        (receiver, WsSession { generation, queued })
     }
 
-    fn remove(&self, id: &str) {
+    /// Cleanup for a task that owns `(id, generation)`. Never removes an entry
+    /// created by a newer `begin` that reused `id`.
+    fn remove(&self, id: &str, generation: u64) {
         if let Ok(mut map) = self.conns.lock() {
-            map.remove(id);
+            if matches!(map.get(id), Some(conn) if conn.generation == generation) {
+                map.remove(id);
+            }
         }
     }
 
     #[cfg(test)]
-    fn insert(&self, id: &str, token: CancellationToken, sender: mpsc::Sender<Message>) {
+    fn insert(&self, id: &str, token: CancellationToken, sender: mpsc::Sender<Message>) -> u64 {
+        let generation = self.next_generation();
         if let Ok(mut map) = self.conns.lock() {
             map.insert(
                 id.to_string(),
                 WsConn {
+                    generation,
                     token,
                     sender,
                     queued: Arc::new(AtomicUsize::new(0)),
                 },
             );
         }
+        generation
     }
 
     pub fn send(&self, id: &str, kind: &str, data: &str) -> AppResult<()> {
@@ -152,10 +178,22 @@ impl WsManager {
     }
 
     pub fn close(&self, id: &str) {
+        self.close_scoped(id, None);
+    }
+
+    /// Close `id`; when `generation` is `Some`, only close the entry if it is
+    /// still the connection with that generation.
+    fn close_scoped(&self, id: &str, generation: Option<u64>) {
         if let Ok(mut map) = self.conns.lock() {
-            if let Some(conn) = map.remove(id) {
-                let _ = conn.sender.try_send(Message::Close(None));
-                conn.token.cancel();
+            let matches = matches!(
+                map.get(id),
+                Some(conn) if generation.is_none_or(|g| conn.generation == g)
+            );
+            if matches {
+                if let Some(conn) = map.remove(id) {
+                    let _ = conn.sender.try_send(Message::Close(None));
+                    conn.token.cancel();
+                }
             }
         }
     }
@@ -226,12 +264,13 @@ pub async fn connect(
     manager: WsManager,
     token: CancellationToken,
     mut receiver: mpsc::Receiver<Message>,
-    queued: Arc<AtomicUsize>,
+    session: WsSession,
 ) -> AppResult<()> {
+    let WsSession { generation, queued } = session;
     let request = match request_from_args(&args) {
         Ok(request) => request,
         Err(err) => {
-            manager.remove(&args.id);
+            manager.remove(&args.id, generation);
             let _ = channel.send(WsEvent::Error {
                 message: err.to_string(),
             });
@@ -247,7 +286,7 @@ pub async fn connect(
 
     let connect_result = tokio::select! {
         _ = token.cancelled() => {
-            manager.remove(&id);
+            manager.remove(&id, generation);
             let _ = channel.send(WsEvent::Closed {
                 code: Some(1000),
                 reason: "用户已断开".to_string(),
@@ -262,7 +301,7 @@ pub async fn connect(
     let (ws, response) = match connect_result {
         Ok(Ok(value)) => value,
         Ok(Err(err)) => {
-            manager.remove(&id);
+            manager.remove(&id, generation);
             let _ = channel.send(WsEvent::Error {
                 message: format!("WebSocket 连接失败: {err}"),
             });
@@ -273,7 +312,7 @@ pub async fn connect(
             return Ok(());
         }
         Err(_) => {
-            manager.remove(&id);
+            manager.remove(&id, generation);
             let _ = channel.send(WsEvent::Error {
                 message: "WebSocket 连接超时".to_string(),
             });
@@ -494,7 +533,7 @@ pub async fn connect(
         }
     }
     flush_messages(&channel, &mut pending);
-    manager.remove(&id);
+    manager.remove(&id, generation);
     Ok(())
 }
 
@@ -616,5 +655,147 @@ mod tests {
         manager.send("x", "text", "first").unwrap();
         let error = manager.send("x", "text", "second").unwrap_err().to_string();
         assert!(error.contains("队列已满"), "{error}");
+    }
+
+    #[test]
+    fn begin_returns_monotonic_generation_and_replaces_same_id() {
+        let manager = WsManager::new();
+
+        let token_a1 = CancellationToken::new();
+        let (mut receiver_a1, session_a1) = manager.begin("a", &token_a1);
+        let token_b = CancellationToken::new();
+        let (_receiver_b, session_b) = manager.begin("b", &token_b);
+        let token_a2 = CancellationToken::new();
+        let (_receiver_a2, session_a2) = manager.begin("a", &token_a2);
+
+        assert_eq!(session_a1.generation, 1);
+        assert_eq!(session_b.generation, 2);
+        assert_eq!(session_a2.generation, 3);
+        assert_ne!(session_a1.generation, session_a2.generation);
+
+        // Replacing the same id cancels the old attempt and closes its queue.
+        assert!(token_a1.is_cancelled());
+        assert!(!token_a2.is_cancelled());
+        assert!(!token_b.is_cancelled());
+        assert!(matches!(
+            receiver_a1.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn stale_cleanup_does_not_remove_new_connection() {
+        let manager = WsManager::new();
+        let token_old = CancellationToken::new();
+        let (_receiver_old, session_old) = manager.begin("a", &token_old);
+        let token_new = CancellationToken::new();
+        let (mut receiver_new, session_new) = manager.begin("a", &token_new);
+
+        manager.remove("a", session_old.generation);
+
+        // The newer connection still owns the id and can receive sends.
+        manager.send("a", "text", "still here").unwrap();
+        assert!(matches!(
+            receiver_new.try_recv(),
+            Ok(Message::Text(text)) if text.as_str() == "still here"
+        ));
+        assert!(!token_new.is_cancelled());
+
+        // The matching cleanup does remove it.
+        manager.remove("a", session_new.generation);
+        assert!(manager.send("a", "text", "gone").is_err());
+    }
+
+    #[test]
+    fn send_still_targets_current_connection_after_old_cleanup() {
+        let manager = WsManager::new();
+        let token_old = CancellationToken::new();
+        let (mut receiver_old, session_old) = manager.begin("a", &token_old);
+        let token_new = CancellationToken::new();
+        let (mut receiver_new, _session_new) = manager.begin("a", &token_new);
+
+        // Neither a stale generation-scoped close nor cleanup may touch the new one.
+        manager.close_scoped("a", Some(session_old.generation));
+        manager.remove("a", session_old.generation);
+
+        manager.send("a", "text", "hello").unwrap();
+        assert!(matches!(
+            receiver_new.try_recv(),
+            Ok(Message::Text(text)) if text.as_str() == "hello"
+        ));
+        assert!(matches!(
+            receiver_old.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(!token_new.is_cancelled());
+    }
+
+    #[test]
+    fn close_by_id_closes_current_connection_for_that_id() {
+        let manager = WsManager::new();
+        let token = CancellationToken::new();
+        let (mut receiver, _session) = manager.begin("a", &token);
+        let other_token = CancellationToken::new();
+        let (_other_receiver, _other_session) = manager.begin("b", &other_token);
+
+        manager.close("a");
+
+        assert!(token.is_cancelled());
+        assert!(matches!(receiver.try_recv(), Ok(Message::Close(None))));
+        let error = manager
+            .send("a", "text", "after close")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("未连接"), "{error}");
+        assert!(!other_token.is_cancelled());
+        manager.send("b", "text", "still open").unwrap();
+    }
+
+    #[test]
+    fn close_scoped_only_matches_generation() {
+        let manager = WsManager::new();
+        let token_old = CancellationToken::new();
+        let (_receiver_old, session_old) = manager.begin("a", &token_old);
+        let token_new = CancellationToken::new();
+        let (mut receiver_new, session_new) = manager.begin("a", &token_new);
+
+        manager.close_scoped("a", Some(session_old.generation));
+        assert!(!token_new.is_cancelled());
+        manager.send("a", "text", "ok").unwrap();
+        assert!(matches!(receiver_new.try_recv(), Ok(Message::Text(_))));
+
+        manager.close_scoped("a", Some(session_new.generation));
+        assert!(token_new.is_cancelled());
+        assert!(matches!(receiver_new.try_recv(), Ok(Message::Close(None))));
+        assert!(manager.send("a", "text", "closed").is_err());
+    }
+
+    #[test]
+    fn old_task_cleanup_after_close_does_not_remove_newer_connection() {
+        let manager = WsManager::new();
+        let token_old = CancellationToken::new();
+        let (_receiver_old, session_old) = manager.begin("a", &token_old);
+        manager.close("a");
+        assert!(token_old.is_cancelled());
+
+        let token_new = CancellationToken::new();
+        let (mut receiver_new, _session_new) = manager.begin("a", &token_new);
+        // Old task wakes from cancellation and runs its cleanup with its generation.
+        manager.remove("a", session_old.generation);
+
+        manager.send("a", "text", "fresh").unwrap();
+        assert!(matches!(
+            receiver_new.try_recv(),
+            Ok(Message::Text(text)) if text.as_str() == "fresh"
+        ));
+        assert!(!token_new.is_cancelled());
+    }
+
+    #[test]
+    fn close_unknown_id_is_a_noop() {
+        let manager = WsManager::new();
+        manager.close("missing");
+        manager.close_scoped("missing", Some(1));
+        assert!(manager.send("missing", "text", "x").is_err());
     }
 }

@@ -127,8 +127,27 @@ try {
     },
     token,
   );
+  await envModal.getByRole("button", { name: "添加变量" }).click();
+  const savedKey = `e2eSaved-${Date.now()}`;
+  await envModal.locator('input[placeholder="name"]').last().fill(savedKey);
+  await envModal.locator('input[placeholder="value"]').last().fill(`saved-${token}`);
+  await envModal.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForFunction(
+    async () => {
+      if (document.body.innerText.includes("远端已更新，以下配置与本地草稿冲突")) return false;
+      const environments = await window.__TAURI_INTERNALS__.invoke("environments_list");
+      return environments.some((environment) =>
+        (environment.variables ?? []).some((variable) => variable.key.startsWith("e2eSaved-")),
+      );
+    },
+    undefined,
+    { timeout: 15000 },
+  );
+  if (await page.getByText("远端已更新，以下配置与本地草稿冲突").isVisible().catch(() => false)) {
+    throw new Error("Environment save surfaced a spurious conflict after script variable sync");
+  }
   await page.keyboard.press("Escape");
-  console.log("Variable persistence smoke: ok");
+  console.log("Variable persistence and draft conflict smoke: ok");
 
   await page.locator('button[title="管理环境"]').click();
   const modal = page.locator("div.fixed.inset-0.z-50");
@@ -155,6 +174,55 @@ try {
     throw new Error(`History URL was not redacted: ${historyUrl}`);
   }
   console.log("History redaction smoke: ok");
+
+  await page.locator('button[title="设置"]').click();
+  const settingsModal = page.locator("div.fixed.inset-0.z-50");
+  await settingsModal.getByRole("button", { name: "数据", exact: true }).click();
+  await settingsModal.locator('select:has(option[value="metadata"])').selectOption("metadata");
+  await page.waitForFunction(async () => {
+    const settings = await window.__TAURI_INTERNALS__.invoke("settings_get");
+    return settings.historyDetailLevel === "metadata";
+  });
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Escape");
+  const metaSecret = `meta-${token}`;
+  await newRequest(`http://127.0.0.1:${httpPort}/metadata?api_key=${metaSecret}#frag-${token}`);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.waitForFunction((needle) => document.body.innerText.includes(needle), token, { timeout: 15000 });
+  const metadataRow = await page.evaluate(async () => {
+    const rows = await window.__TAURI_INTERNALS__.invoke("history_list", {
+      limit: 5,
+      offset: 0,
+      query: null,
+    });
+    return rows.find((item) => item.detailLevel === "metadata") ?? null;
+  });
+  if (!metadataRow) throw new Error("Metadata history row was not found");
+  const metadataJson = JSON.stringify(metadataRow);
+  if (
+    "url" in metadataRow ||
+    "name" in metadataRow ||
+    "response" in metadataRow ||
+    "tests" in metadataRow ||
+    metadataRow.request?.url !== undefined ||
+    metadataRow.request?.name !== undefined ||
+    metadataJson.includes(metaSecret) ||
+    metadataJson.includes("/metadata") ||
+    metadataJson.includes("frag-")
+  ) {
+    throw new Error(`Metadata history leaked free-form fields: ${metadataJson}`);
+  }
+  console.log("Metadata privacy smoke: ok");
+
+  await page.locator('button[title="设置"]').click();
+  const settingsAgain = page.locator("div.fixed.inset-0.z-50");
+  await settingsAgain.getByRole("button", { name: "数据", exact: true }).click();
+  await settingsAgain.locator('select:has(option[value="metadata"])').selectOption("redacted");
+  await page.waitForTimeout(350);
+  await settingsAgain.getByRole("button", { name: "立即备份", exact: true }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("备份完成"), undefined, { timeout: 15000 });
+  await page.keyboard.press("Escape");
+  console.log("Backup creation smoke: ok");
 
   await newRequest(`http://127.0.0.1:${httpPort}/sse`);
   await page.getByRole("button", { name: "发送", exact: true }).click();

@@ -113,18 +113,23 @@ export interface Environment {
 
 export type VariableScope = "environment" | "collection" | "global";
 
+export interface VariableApplyResult {
+  applied: boolean;
+  revision: number | null;
+}
+
 export interface HistoryEntry {
   id: string;
-  name: string;
+  name?: string;
   method: string;
-  url: string;
+  url?: string;
   status: number;
   statusText?: string;
   durationMs: number;
   size: number;
   contentType?: string;
   createdAt: string;
-  request: RequestDoc;
+  request?: RequestDoc;
   response?: { headers?: KeyValue[]; bodyPreview?: string };
   tests?: TestResult[];
   degraded?: boolean;
@@ -305,8 +310,15 @@ export interface BackupInfo {
   isSensitive?: boolean;
   containsLegacyHistory?: boolean;
   requiresConfirmation?: boolean;
+  isRestoreSafety?: boolean;
+  unreadable?: boolean;
   userVersion?: number | null;
   historyCount?: number | null;
+}
+
+export interface RestoreBackupResult {
+  backup: string;
+  preRestoreBackup: string;
 }
 
 export interface LegacyHistoryStatus {

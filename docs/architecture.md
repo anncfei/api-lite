@@ -107,9 +107,11 @@ settings(key, value_json)
 ```
 
 - `environments.variables_json` 与 `collections.data` 中 `secret=true` 的值在落库前用 DPAPI 加密，读取时解密；集合文件夹变量同样处理。
-- 历史最多 2000 条，发送成功后写入；流式失败/取消不写入。
+- 历史最多 2000 条，发送成功后写入；流式失败/取消不写入；旧历史迁移处于 pending 时拒绝新历史写入。
 - `PRAGMA user_version` 当前 v4；启动顺序迁移，v1→v2 前自动备份到 `backups/pre-v2-*.db`，v2→v3 前备份到 `backups/pre-v3-*.db`；v3→v4 不自动生成敏感备份，已有历史先标记 pending 并由用户显式清空/降级/创建 `pre-v4-sensitive-*`；启动执行 `PRAGMA quick_check`。
-- 历史持久化使用独立安全快照；secret 变量解析保留来源/tag，redacted 与 metadata 档位按实际 secret 值脱敏，metadata 不含自由文本 URL/body/脚本/测试输出。
+- 历史持久化使用独立安全快照；secret 变量解析保留来源/tag，redacted 与 metadata 档位按实际生效 secret 值（含编码变体）脱敏；metadata 只保留非敏感标量，不含 URL/host/path/query/fragment、名称、body、脚本或测试输出，URL fragment 在所有档位移除。
+- 恢复备份前先用一致性快照创建 `backups/pre-restore-*.db`，快照失败或备份不可读时不写恢复标记；`pre-restore-*` 与迁移/敏感备份不参与普通备份自动轮转。备份确认由后端统一按损坏、迁移前缀与 `user_version<4` 敏感历史判定。
+- 应用内更新在下载安装前创建普通备份，失败即中止；手动安装安装包不会自动备份，需自行备份。
 - 示例数据用 `settings.seeded=true` 一次性初始化，删除后不复活。
 
 ## 安全
@@ -117,16 +119,16 @@ settings(key, value_json)
 - Tauri `capabilities/default.json` 只开放必要插件权限；CSP 与 `devCsp` 分离。
 - WebView 禁用 Node 集成；外部链接通过 opener 打开，Rust 侧维护导航白名单。
 - SQL 全部参数化；备份路径做 `..` 穿越检查。
-- 脚本沙箱无网络/文件/`require`；导入的脚本默认不启用。
+- 脚本沙箱无网络/文件/`require`；导入的脚本默认不启用；用户脚本通过隔离函数作用域执行，无法覆盖内部 secret 读取/收集钩子。
 - 日志脱敏；Cookie/secret 不写入日志。
 - 更新 minisign 签名强制校验；本地 HTTP 只在测试配置启用。
 - 安装包未做 Authenticode 签名，生产应配置证书。
 
 ## 测试
 
-- Rust：`cargo test`，86 个单测覆盖 HTTP/WS 入站与出站预算/QuickJS/DPAPI/存储迁移/脱敏/路径白名单。
-- 前端：Vitest 42 个单测覆盖 request 构建、store 变量/WS ring、cURL、变量解析/taint、代码生成。
-- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 与慢响应服务，验证请求/响应/取消/WS 帧/入站预算/握手取消/环境变量持久化/历史脱敏/变量校验。
+- Rust：`cargo test`，单测覆盖 HTTP/WS 入站与出站预算、取消单终态、WS 连接代次、QuickJS 沙箱、DPAPI、存储迁移/恢复前备份/脱敏/路径白名单。
+- 前端：Vitest 单测覆盖 request 构建、store 变量/revision/WS ring、cURL、变量来源与 taint、草稿合并、代码生成。
+- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 与慢响应服务，验证请求/响应/取消/WS 帧/入站预算/握手取消/环境变量持久化/历史脱敏/恢复演练/变量校验。
 - 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
 - CI：`.github/workflows/ci.yml` 在 windows-latest 执行 typecheck、前端测试、构建、fmt、clippy -D warnings、Rust 测试。
 

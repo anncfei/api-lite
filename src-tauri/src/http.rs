@@ -592,6 +592,56 @@ async fn send_failure(
     });
 }
 
+/// Owns the single terminal transition for one HTTP execution. Any later
+/// Started/Chunk/Done/Error is dropped, so callers can fail from many branches
+/// without emitting duplicate terminal events.
+struct Terminal {
+    channel: Channel<HttpEvent>,
+    manager: HttpManager,
+    temp_path: PathBuf,
+    finished: bool,
+}
+
+impl Terminal {
+    fn new(channel: Channel<HttpEvent>, manager: &HttpManager, temp_path: PathBuf) -> Self {
+        Self {
+            channel,
+            manager: manager.clone(),
+            temp_path,
+            finished: false,
+        }
+    }
+
+    fn send(&self, event: HttpEvent) {
+        if !self.finished {
+            let _ = self.channel.send(event);
+        }
+    }
+
+    async fn fail(&mut self, message: impl Into<String>, cancelled: bool) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        send_failure(
+            &self.channel,
+            &self.manager,
+            &self.temp_path,
+            message,
+            cancelled,
+        )
+        .await;
+    }
+
+    fn finish_done(&mut self, event: HttpEvent) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let _ = self.channel.send(event);
+    }
+}
+
 pub async fn execute(
     mut args: SendArgs,
     channel: Channel<HttpEvent>,
@@ -609,13 +659,22 @@ pub async fn execute(
     let mut warnings: Vec<String> = Vec::new();
     let mut script_secret_read = false;
     let mut script_request_changed = false;
+    let mut terminal = Terminal::new(channel.clone(), manager, temp_path.clone());
+    if token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
     if tokio::fs::metadata(&temp_path).await.is_ok() {
         let _ = tokio::fs::remove_file(&temp_path).await;
     }
 
     if let Some(scripts) = args.scripts.clone() {
         if scripts.enabled && !scripts.pre_request.trim().is_empty() {
-            let outcome = scripts::execute_with_secrets(
+            if token.is_cancelled() {
+                terminal.fail("请求已取消", true).await;
+                return Ok(());
+            }
+            let outcome = scripts::execute_with_secrets_cancellable(
                 "pre",
                 &scripts.pre_request,
                 &args.request_snapshot,
@@ -625,24 +684,27 @@ pub async fn execute(
                 &args.collection_vars,
                 &args.global_vars,
                 &args.secret_values,
+                Some(&token),
             );
-            if let Some(err) = outcome.error.as_ref() {
-                let _ = channel.send(HttpEvent::Error {
-                    message: format!("预请求脚本错误: {err}"),
-                    cancelled: false,
-                });
-                return Ok(());
-            }
             if outcome.secret_read {
                 script_secret_read = true;
+            }
+            if let Some(err) = outcome.error.as_ref() {
+                if token.is_cancelled() || err == "脚本执行已取消" {
+                    terminal.fail("请求已取消", true).await;
+                } else {
+                    terminal.fail(format!("预请求脚本错误: {err}"), false).await;
+                }
+                return Ok(());
+            }
+            if token.is_cancelled() {
+                terminal.fail("请求已取消", true).await;
+                return Ok(());
             }
             match apply_script_request(&mut args, &outcome) {
                 Ok(changed) => script_request_changed = changed,
                 Err(err) => {
-                    let _ = channel.send(HttpEvent::Error {
-                        message: format!("预请求脚本错误: {err}"),
-                        cancelled: false,
-                    });
+                    terminal.fail(format!("预请求脚本错误: {err}"), false).await;
                     return Ok(());
                 }
             }
@@ -658,16 +720,57 @@ pub async fn execute(
         }
     }
 
-    let method = Method::from_bytes(args.method.trim().to_ascii_uppercase().as_bytes())
-        .map_err(|_| AppError::msg(format!("无效的 HTTP 方法: {}", args.method)))?;
-    let url = url::Url::parse(args.url.trim())?;
+    if token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
+    let method = match Method::from_bytes(args.method.trim().to_ascii_uppercase().as_bytes()) {
+        Ok(method) => method,
+        Err(_) => {
+            terminal
+                .fail(format!("无效的 HTTP 方法: {}", args.method), false)
+                .await;
+            return Ok(());
+        }
+    };
+    let url = match url::Url::parse(args.url.trim()) {
+        Ok(url) => url,
+        Err(err) => {
+            let error: AppError = err.into();
+            terminal.fail(error.to_string(), false).await;
+            return Ok(());
+        }
+    };
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(AppError::msg("只支持 http/https 请求"));
+        terminal.fail("只支持 http/https 请求", false).await;
+        return Ok(());
     }
 
-    let mut headers = parse_headers(&args.headers)?;
-    let body = build_body(&args.body, &mut headers).await?;
-    let client = manager.client_for(&args.options)?;
+    let mut headers = match parse_headers(&args.headers) {
+        Ok(headers) => headers,
+        Err(err) => {
+            terminal.fail(err.to_string(), false).await;
+            return Ok(());
+        }
+    };
+    let body = match build_body(&args.body, &mut headers).await {
+        Ok(body) => body,
+        Err(err) => {
+            terminal.fail(err.to_string(), false).await;
+            return Ok(());
+        }
+    };
+    if token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
+    let client = match manager.client_for(&args.options) {
+        Ok(client) => client,
+        Err(err) => {
+            terminal.fail(err.to_string(), false).await;
+            return Ok(());
+        }
+    };
     let mut request = client
         .request(method.clone(), url.clone())
         .timeout(Duration::from_millis(args.options.timeout_ms.max(1000)))
@@ -678,23 +781,25 @@ pub async fn execute(
 
     let response = tokio::select! {
         _ = token.cancelled() => {
-            send_failure(&channel, manager, &temp_path, "请求已取消", true).await;
+            terminal.fail("请求已取消", true).await;
             return Ok(());
         }
         result = request.send() => match result {
             Ok(response) => response,
             Err(err) => {
-                send_failure(
-                    &channel,
-                    manager,
-                    &temp_path,
-                    format!("请求失败: {err}"),
-                    token.is_cancelled(),
-                ).await;
+                if token.is_cancelled() {
+                    terminal.fail("请求已取消", true).await;
+                } else {
+                    terminal.fail(format!("请求失败: {err}"), false).await;
+                }
                 return Ok(());
             }
         }
     };
+    if token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
 
     let status = response.status();
     let status_text = status.canonical_reason().unwrap_or("").to_string();
@@ -705,7 +810,7 @@ pub async fn execute(
         reqwest::Version::HTTP_3 => "HTTP/3",
         _ => "HTTP/1.1",
     };
-    let _ = channel.send(HttpEvent::Started {
+    terminal.send(HttpEvent::Started {
         status: status.as_u16(),
         status_text: status_text.clone(),
         headers: response_headers.clone(),
@@ -724,14 +829,13 @@ pub async fn execute(
     let mut file = match tokio::fs::File::create(&temp_path).await {
         Ok(file) => file,
         Err(err) => {
-            send_failure(
-                &channel,
-                manager,
-                &temp_path,
-                format!("创建临时响应文件失败: {err}"),
-                false,
-            )
-            .await;
+            if token.is_cancelled() {
+                terminal.fail("请求已取消", true).await;
+            } else {
+                terminal
+                    .fail(format!("创建临时响应文件失败: {err}"), false)
+                    .await;
+            }
             return Ok(());
         }
     };
@@ -772,7 +876,7 @@ pub async fn execute(
                             if send_len > 0 {
                                 let data = base64::engine::general_purpose::STANDARD
                                     .encode(&bytes[..send_len]);
-                                let _ = channel.send(HttpEvent::Chunk { data });
+                                terminal.send(HttpEvent::Chunk { data });
                                 display_sent += send_len;
                             }
                             if send_len < bytes.len() {
@@ -800,28 +904,27 @@ pub async fn execute(
     }
     drop(file);
 
-    if let Some(message) = stream_error {
-        send_failure(&channel, manager, &temp_path, message, false).await;
+    if cancelled || token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
         return Ok(());
     }
 
-    if cancelled {
-        send_failure(&channel, manager, &temp_path, "请求已取消", true).await;
+    if let Some(message) = stream_error {
+        terminal.fail(message, false).await;
         return Ok(());
     }
 
     if total > HARD_LIMIT {
-        send_failure(
-            &channel,
-            manager,
-            &temp_path,
-            "响应超过 300MB 上限，已停止下载",
-            false,
-        )
-        .await;
+        terminal
+            .fail("响应超过 300MB 上限，已停止下载", false)
+            .await;
         return Ok(());
     }
 
+    if token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
     let mut tests = Vec::new();
     if let Some(scripts) = args.scripts.clone() {
         if scripts.enabled && !scripts.tests.trim().is_empty() {
@@ -837,7 +940,7 @@ pub async fn execute(
                 "text": text,
                 "json": json_body,
             });
-            let outcome = scripts::execute_with_secrets(
+            let outcome = scripts::execute_with_secrets_cancellable(
                 "test",
                 &scripts.tests,
                 &args.request_snapshot,
@@ -847,32 +950,47 @@ pub async fn execute(
                 &args.collection_vars,
                 &args.global_vars,
                 &args.secret_values,
+                Some(&token),
             );
             tests = outcome.tests.clone();
             if outcome.secret_read {
                 script_secret_read = true;
             }
             if let Some(err) = outcome.error.as_ref() {
+                if token.is_cancelled() || err == "脚本执行已取消" {
+                    terminal.fail("请求已取消", true).await;
+                    return Ok(());
+                }
                 tests.push(TestResult {
                     name: "脚本执行".to_string(),
                     passed: false,
                     error: Some(err.clone()),
                 });
                 warnings.push("测试脚本执行失败，脚本变量修改未保存".to_string());
-            } else if apply_scripted_variables(
-                &outcome,
-                &mut variables_delta,
-                &mut env_delta,
-                &mut collection_delta,
-                &mut global_delta,
-                &mut args,
-            ) {
-                warnings.extend(outcome.warnings);
+            } else {
+                if apply_scripted_variables(
+                    &outcome,
+                    &mut variables_delta,
+                    &mut env_delta,
+                    &mut collection_delta,
+                    &mut global_delta,
+                    &mut args,
+                ) {
+                    warnings.extend(outcome.warnings);
+                }
             }
         }
     }
 
+    if token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
     manager.save_cookies();
+    if !args.save_history && token.is_cancelled() {
+        terminal.fail("请求已取消", true).await;
+        return Ok(());
+    }
 
     let mut history_error: Option<String> = None;
     let history_id = if args.save_history {
@@ -912,12 +1030,20 @@ pub async fn execute(
         });
         let level = args.history_detail_level.clone();
         let secrets = args.secret_values.clone();
+        if token.is_cancelled() {
+            terminal.fail("请求已取消", true).await;
+            return Ok(());
+        }
         match db
             .blocking(move |db| db.history_add(history, &level, &secrets))
             .await
         {
             Ok(id) => Some(id),
             Err(err) => {
+                if token.is_cancelled() {
+                    terminal.fail("请求已取消", true).await;
+                    return Ok(());
+                }
                 let message = format!("历史记录写入失败: {err}");
                 log::warn!("{message}");
                 history_error = Some(message);
@@ -936,7 +1062,7 @@ pub async fn execute(
         None
     };
 
-    let _ = channel.send(HttpEvent::Done {
+    terminal.finish_done(HttpEvent::Done {
         duration_ms: started.elapsed().as_millis() as u64,
         size: total,
         truncated,
@@ -1344,5 +1470,386 @@ mod tests {
         delta.merge(&HashMap::new(), &["a".to_string()]);
         assert!(!delta.set.contains_key("a"));
         assert!(delta.removed.contains("a"));
+    }
+
+    use std::sync::Mutex;
+
+    fn capturing_channel() -> (Channel<HttpEvent>, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let channel = Channel::new(move |body: tauri::ipc::InvokeResponseBody| {
+            let text = match body {
+                tauri::ipc::InvokeResponseBody::Json(text) => text,
+                tauri::ipc::InvokeResponseBody::Raw(bytes) => {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                }
+            };
+            let value = serde_json::from_str::<serde_json::Value>(&text)
+                .unwrap_or(serde_json::Value::String(text));
+            if let Ok(mut list) = sink.lock() {
+                list.push(value);
+            }
+            Ok(())
+        });
+        (channel, events)
+    }
+
+    fn event_types(events: &Arc<Mutex<Vec<serde_json::Value>>>) -> Vec<String> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| {
+                event
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    async fn wait_for_event(events: &Arc<Mutex<Vec<serde_json::Value>>>, kind: &str) {
+        for _ in 0..200 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event.get("type").and_then(|v| v.as_str()) == Some(kind))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("event {kind} was not observed");
+    }
+
+    fn setup_execution(label: &str) -> (DataPaths, Db, HttpManager, std::path::PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("apilite-http-exec-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = DataPaths::from_base(base.clone()).unwrap();
+        let db = Db::open(&base.join("test.db"), &paths).unwrap();
+        let manager = HttpManager::new(&paths.cookies_path);
+        (paths, db, manager, base)
+    }
+
+    fn exec_args(id: &str, url: &str) -> SendArgs {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "method": "GET",
+            "url": url,
+            "requestSnapshot": {"method": "GET", "url": url},
+            "saveHistory": true
+        }))
+        .unwrap()
+    }
+
+    async fn spawn_http_server(body: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+        (format!("http://{address}/"), handle)
+    }
+
+    async fn spawn_slow_stream_server() -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n";
+            let _ = socket.write_all(head).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+        (format!("http://{address}/"), handle)
+    }
+
+    #[tokio::test]
+    async fn terminal_ignores_events_after_first_terminal() {
+        let (paths, _db, manager, base) = setup_execution("terminal-once");
+        let (channel, events) = capturing_channel();
+        let mut terminal = Terminal::new(channel, &manager, paths.temp_path("x"));
+        terminal.fail("first", true).await;
+        terminal.send(HttpEvent::Chunk {
+            data: "late".to_string(),
+        });
+        terminal.finish_done(HttpEvent::Done {
+            duration_ms: 0,
+            size: 0,
+            truncated: false,
+            temp_path: None,
+            history_id: None,
+            tests: Vec::new(),
+            variables: HashMap::new(),
+            env_vars: HashMap::new(),
+            collection_vars: HashMap::new(),
+            global_vars: HashMap::new(),
+            removed_variables: Vec::new(),
+            removed_env_vars: Vec::new(),
+            removed_collection_vars: Vec::new(),
+            removed_global_vars: Vec::new(),
+            warnings: Vec::new(),
+            history_error: None,
+            environment_id: None,
+            variable_secret_updates: Vec::new(),
+        });
+        terminal.fail("second", false).await;
+        assert_eq!(event_types(&events), vec!["error"]);
+        let locked = events.lock().unwrap();
+        assert_eq!(locked[0]["message"], "first");
+        assert_eq!(locked[0]["cancelled"], true);
+        drop(locked);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn cancelled_execution_emits_single_error_without_history_or_temp() {
+        let (paths, db, manager, base) = setup_execution("cancel-before-start");
+        let token = CancellationToken::new();
+        token.cancel();
+        let (channel, events) = capturing_channel();
+        let mut args = exec_args("cancel-start", "https://example.com/");
+        args.scripts = Some(Scripts {
+            pre_request: "pm.environment.set('ran', 'yes');".to_string(),
+            tests: String::new(),
+            enabled: true,
+        });
+        execute(args, channel, paths.clone(), token, db.clone(), &manager)
+            .await
+            .unwrap();
+        assert_eq!(event_types(&events), vec!["error"]);
+        let locked = events.lock().unwrap();
+        assert_eq!(locked[0]["cancelled"], true);
+        drop(locked);
+        assert!(!paths.temp_path("cancel-start").exists());
+        assert!(db.history_list(10, 0, None).unwrap().is_empty());
+        drop(manager);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn cancelling_pre_request_script_skips_request_and_history() {
+        let (paths, db, manager, base) = setup_execution("cancel-pre-script");
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        let cancel_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            cancel.cancel();
+        });
+        let (channel, events) = capturing_channel();
+        let mut args = exec_args("cancel-pre", "https://example.com/");
+        args.scripts = Some(Scripts {
+            pre_request: "while (true) {}".to_string(),
+            tests: String::new(),
+            enabled: true,
+        });
+        let started = Instant::now();
+        execute(args, channel, paths.clone(), token, db.clone(), &manager)
+            .await
+            .unwrap();
+        cancel_thread.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(event_types(&events), vec!["error"]);
+        let locked = events.lock().unwrap();
+        assert_eq!(locked[0]["cancelled"], true);
+        drop(locked);
+        assert!(!paths.temp_path("cancel-pre").exists());
+        assert!(db.history_list(10, 0, None).unwrap().is_empty());
+        drop(manager);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn cancelling_stream_emits_cancelled_error_and_cleans_temp() {
+        let (url, server) = spawn_slow_stream_server().await;
+        let (paths, db, manager, base) = setup_execution("cancel-stream");
+        let token = CancellationToken::new();
+        let (channel, events) = capturing_channel();
+        let wait_events = events.clone();
+        let cancel = token.clone();
+        let cancel_task = tokio::spawn(async move {
+            wait_for_event(&wait_events, "chunk").await;
+            cancel.cancel();
+        });
+        execute(
+            exec_args("cancel-stream", &url),
+            channel,
+            paths.clone(),
+            token,
+            db.clone(),
+            &manager,
+        )
+        .await
+        .unwrap();
+        cancel_task.await.unwrap();
+        let types = event_types(&events);
+        assert!(types.contains(&"started".to_string()), "{types:?}");
+        assert!(types.contains(&"chunk".to_string()), "{types:?}");
+        assert_eq!(types.last().map(String::as_str), Some("error"));
+        assert!(!types.contains(&"done".to_string()), "{types:?}");
+        let locked = events.lock().unwrap();
+        let last = locked.last().unwrap();
+        assert_eq!(last["cancelled"], true);
+        drop(locked);
+        assert!(!paths.temp_path("cancel-stream").exists());
+        assert!(db.history_list(10, 0, None).unwrap().is_empty());
+        server.abort();
+        drop(manager);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn cancelling_test_script_skips_history_and_done() {
+        let (url, server) = spawn_http_server("hello").await;
+        let (paths, db, manager, base) = setup_execution("cancel-test-script");
+        let token = CancellationToken::new();
+        let (channel, events) = capturing_channel();
+        let wait_events = events.clone();
+        let cancel = token.clone();
+        let cancel_thread = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if wait_events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event.get("type").and_then(|v| v.as_str()) == Some("started"))
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            cancel.cancel();
+        });
+        let mut args = exec_args("cancel-test", &url);
+        args.scripts = Some(Scripts {
+            pre_request: String::new(),
+            tests: "while (true) {}".to_string(),
+            enabled: true,
+        });
+        let started = Instant::now();
+        execute(args, channel, paths.clone(), token, db.clone(), &manager)
+            .await
+            .unwrap();
+        cancel_thread.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let types = event_types(&events);
+        assert_eq!(types.last().map(String::as_str), Some("error"));
+        assert!(!types.contains(&"done".to_string()), "{types:?}");
+        let locked = events.lock().unwrap();
+        assert_eq!(locked.last().unwrap()["cancelled"], true);
+        drop(locked);
+        assert!(!paths.temp_path("cancel-test").exists());
+        assert!(db.history_list(10, 0, None).unwrap().is_empty());
+        server.abort();
+        drop(manager);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn invalid_url_emits_single_error_instead_of_returning_err() {
+        let (paths, db, manager, base) = setup_execution("invalid-url");
+        let token = CancellationToken::new();
+        let (channel, events) = capturing_channel();
+        let mut args = exec_args("invalid-url", "ftp://example.com/");
+        args.save_history = false;
+        execute(args, channel, paths, token, db, &manager)
+            .await
+            .unwrap();
+        assert_eq!(event_types(&events), vec!["error"]);
+        let locked = events.lock().unwrap();
+        assert_eq!(locked[0]["message"], "只支持 http/https 请求");
+        drop(locked);
+        drop(manager);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn successful_history_commit_sends_done_with_history_id() {
+        let (url, server) = spawn_http_server("hello").await;
+        let (paths, db, manager, base) = setup_execution("history-done");
+        let token = CancellationToken::new();
+        let (channel, events) = capturing_channel();
+        execute(
+            exec_args("history-done", &url),
+            channel,
+            paths.clone(),
+            token,
+            db.clone(),
+            &manager,
+        )
+        .await
+        .unwrap();
+        let types = event_types(&events);
+        assert_eq!(types.last().map(String::as_str), Some("done"));
+        assert!(!types.contains(&"error".to_string()), "{types:?}");
+        let locked = events.lock().unwrap();
+        let done = locked.last().unwrap();
+        assert!(done["historyId"].is_string(), "{done}");
+        drop(locked);
+        assert_eq!(db.history_list(10, 0, None).unwrap().len(), 1);
+        server.abort();
+        drop(manager);
+        drop(db);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn secret_read_taints_script_variable_updates_conservatively() {
+        let (url, server) = spawn_http_server("hello").await;
+        let (paths, db, manager, base) = setup_execution("secret-taint");
+        let token = CancellationToken::new();
+        let (channel, events) = capturing_channel();
+        let mut args = exec_args("secret-taint", &url);
+        args.save_history = false;
+        args.env_vars
+            .insert("apiToken".to_string(), "abc123".to_string());
+        args.secret_values.push("abc123".to_string());
+        args.scripts = Some(Scripts {
+            pre_request: "pm.environment.set('copied', pm.environment.get('apiToken')); pm.globals.set('plain', 'value');".to_string(),
+            tests: String::new(),
+            enabled: true,
+        });
+        execute(args, channel, paths, token, db, &manager)
+            .await
+            .unwrap();
+        let locked = events.lock().unwrap();
+        let done = locked.last().unwrap();
+        assert_eq!(done["type"], "done");
+        let updates = done["variableSecretUpdates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|value| value.as_str())
+            .collect::<Vec<_>>();
+        assert!(updates.contains(&"copied"), "{updates:?}");
+        assert!(updates.contains(&"plain"), "{updates:?}");
+        drop(locked);
+        server.abort();
+        drop(manager);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

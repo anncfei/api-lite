@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { bytesToBase64 } from "./utils";
 import { resolveVariables, resolveVariablesWithMeta, type VariableScopes } from "./variables";
+import { scrubSecrets, MIN_SECRET_SCRUB_LEN } from "./secrets";
 
 const REDACTED = "[REDACTED]";
 
@@ -88,13 +89,6 @@ export function collectVariables(
       secret[key] = false;
     }
   }
-  const envMap: Record<string, string> = {};
-  for (const item of environment?.variables ?? []) {
-    if (item.enabled !== false && item.key) {
-      envMap[item.key] = item.value;
-      secret[item.key] = item.secret === true;
-    }
-  }
   const collectionMap: Record<string, string> = {};
   for (const item of collection?.variables ?? []) {
     if (item.enabled !== false && item.key) {
@@ -102,6 +96,14 @@ export function collectVariables(
       secret[item.key] = item.secret === true;
     }
   }
+  const envMap: Record<string, string> = {};
+  for (const item of environment?.variables ?? []) {
+    if (item.enabled !== false && item.key) {
+      envMap[item.key] = item.value;
+      secret[item.key] = item.secret === true;
+    }
+  }
+  // Lowest to highest precedence: globals, collection, env, runtime.
   for (const key of Object.keys(runtime)) secret[key] = runtimeSecrets[key] === true;
   return { runtime, env: envMap, collection: collectionMap, globals: globalMap, secret };
 }
@@ -110,8 +112,8 @@ function secretValuesFromScopes(scopes: VariableScopes): string[] {
   const values = new Set<string>();
   for (const [key, isSecret] of Object.entries(scopes.secret ?? {})) {
     if (!isSecret) continue;
-    const value = scopes.env?.[key] ?? scopes.collection?.[key] ?? scopes.globals?.[key] ?? scopes.runtime?.[key] ?? "";
-    if (value) values.add(value);
+    const value = scopes.runtime?.[key] ?? scopes.env?.[key] ?? scopes.collection?.[key] ?? scopes.globals?.[key] ?? "";
+    if (value.length >= MIN_SECRET_SCRUB_LEN) values.add(value);
   }
   return [...values];
 }
@@ -140,17 +142,7 @@ function authSecretValues(auth: AuthConfig | undefined, scopes: VariableScopes):
 }
 
 function scrubValue(value: string | undefined | null, secrets: string[]): string | undefined {
-  if (value == null) return value as undefined;
-  let next = value;
-  for (const secret of secrets) {
-    if (!secret) continue;
-    next = next.split(secret).join(REDACTED);
-    const encoded = encodeURIComponent(secret);
-    if (encoded !== secret) next = next.split(encoded).join(REDACTED);
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    if (escaped !== secret) next = next.split(escaped).join(REDACTED);
-  }
-  return next;
+  return scrubSecrets(value, secrets);
 }
 
 function appendQueryPair(url: string, key: string, value: string): string {
@@ -347,7 +339,22 @@ export function buildSendArgs(
       ...secretValuesFromScopes(scopes),
       ...authSecretValues(request.auth, scopes),
     ]),
-  ].filter(Boolean);
+  ].filter((value) => Array.from(value).length >= MIN_SECRET_SCRUB_LEN);
+  const authHeaderKeyTainted =
+    request.auth?.type === "apikey" &&
+    request.auth.addTo !== "query" &&
+    resolveVariablesWithMeta(request.auth.key ?? "", scopes).tainted;
+  const authHeaderKey =
+    request.auth?.type === "apikey" && request.auth.addTo !== "query"
+      ? resolveVariables(request.auth.key ?? "", scopes).toLowerCase()
+      : "";
+  const authQueryTainted =
+    request.auth?.type === "apikey" &&
+    request.auth.addTo === "query" &&
+    Boolean(resolveVariables(request.auth.key ?? "", scopes));
+  const paramsTainted = enabledPairs(request.params).some(
+    (item) => resolveVariablesWithMeta(item.key, scopes).tainted || resolveVariablesWithMeta(item.value, scopes).tainted,
+  );
   const settings = {
     ...DEFAULT_REQUEST_SETTINGS,
     ...request.settings,
@@ -371,25 +378,41 @@ export function buildSendArgs(
   };
   const resolvedUrlMeta = resolveVariablesWithMeta(request.url, scopes);
   const urlHasSecret =
-    resolvedUrlMeta.tainted || secretValues.some((value) => baseUrl.includes(value) || baseUrl.includes(encodeURIComponent(value)));
+    resolvedUrlMeta.tainted ||
+    paramsTainted ||
+    authQueryTainted ||
+    secretValues.some((value) => baseUrl.includes(value) || baseUrl.includes(encodeURIComponent(value)));
   const safeUrl = urlHasSecret ? REDACTED : scrubValue(baseUrl, secretValues) ?? REDACTED;
   const sensitiveHeader = /authorization|cookie|token|secret|api[-_]?key|signature|^sig$/i;
-  const safeHeaders = headers.map((item) => ({
-    key: sensitiveHeader.test(item.key) ? item.key : scrubValue(item.key, secretValues) ?? REDACTED,
-    value: sensitiveHeader.test(item.key) || secretValues.some((value) => item.value.includes(value))
-      ? REDACTED
-      : scrubValue(item.value, secretValues) ?? REDACTED,
-    enabled: true,
-  }));
+  const headerKeyTaint = new Map<string, boolean>();
+  const headerValueTaint = new Map<string, boolean>();
+  for (const item of enabledPairs(request.headers)) {
+    const key = resolveVariables(item.key, scopes).toLowerCase();
+    headerKeyTaint.set(key, Boolean(headerKeyTaint.get(key)) || resolveVariablesWithMeta(item.key, scopes).tainted);
+    headerValueTaint.set(key, Boolean(headerValueTaint.get(key)) || resolveVariablesWithMeta(item.value, scopes).tainted);
+  }
+  const safeHeaders = headers.map((item) => {
+    const lowerKey = item.key.toLowerCase();
+    const keyTainted = headerKeyTaint.get(lowerKey) === true || (lowerKey === authHeaderKey && authHeaderKeyTainted);
+    const valueTainted = headerValueTaint.get(lowerKey) === true;
+    const tainted = keyTainted || valueTainted;
+    const sensitive = sensitiveHeader.test(item.key) || lowerKey === authHeaderKey || tainted;
+    return {
+      key: keyTainted ? REDACTED : sensitive ? item.key : scrubValue(item.key, secretValues) ?? REDACTED,
+      value:
+        sensitive || secretValues.some((value) => item.value.includes(value) || item.value.includes(encodeURIComponent(value)))
+          ? REDACTED
+          : scrubValue(item.value, secretValues) ?? REDACTED,
+      enabled: true,
+    };
+  });
   const bodyMeta = request.body ?? emptyBody();
   const bodyFieldTainted = (value: string | undefined): boolean => resolveVariablesWithMeta(value ?? "", scopes).tainted;
   const bodyTainted =
     bodyFieldTainted(bodyMeta.content) ||
     bodyFieldTainted(bodyMeta.query) ||
     bodyFieldTainted(bodyMeta.variables) ||
-    bodyFieldTainted(bodyMeta.path) ||
-    (bodyMeta.fields ?? []).some((item) => bodyFieldTainted(item.key) || bodyFieldTainted(item.value)) ||
-    (bodyMeta.form ?? []).some((item) => bodyFieldTainted(item.key) || bodyFieldTainted(item.value));
+    bodyFieldTainted(bodyMeta.path);
   const safeBody = {
     ...built.body,
     content: bodyTainted
@@ -400,13 +423,23 @@ export function buildSendArgs(
     path: bodyTainted ? REDACTED : scrubValue(built.body.path, secretValues) ?? "",
     fields: (built.body.fields ?? []).map((item) => ({
       ...item,
-      key: scrubValue(item.key, secretValues) ?? "",
-      value: bodyTainted || secretValues.some((value) => item.value.includes(value)) ? REDACTED : scrubValue(item.value, secretValues) ?? "",
+      key: bodyFieldTainted(item.key) ? REDACTED : scrubValue(item.key, secretValues) ?? "",
+      value:
+        bodyFieldTainted(item.key) ||
+        bodyFieldTainted(item.value) ||
+        secretValues.some((value) => item.value.includes(value) || item.value.includes(encodeURIComponent(value)))
+          ? REDACTED
+          : scrubValue(item.value, secretValues) ?? "",
     })),
     form: (built.body.form ?? []).map((item) => ({
       ...item,
-      key: scrubValue(item.key, secretValues) ?? "",
-      value: bodyTainted || secretValues.some((value) => item.value.includes(value)) ? REDACTED : scrubValue(item.value, secretValues) ?? "",
+      key: bodyFieldTainted(item.key) ? REDACTED : scrubValue(item.key, secretValues) ?? "",
+      value:
+        bodyFieldTainted(item.key) ||
+        bodyFieldTainted(item.value) ||
+        secretValues.some((value) => item.value.includes(value) || item.value.includes(encodeURIComponent(value)))
+          ? REDACTED
+          : scrubValue(item.value, secretValues) ?? "",
     })),
   };
   const safeRequest: RequestDoc = {

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   Braces,
   ChevronDown,
@@ -19,7 +20,10 @@ import {
 } from "lucide-react";
 import { useAppStore } from "../store";
 import type { Collection, KeyValue, RequestDoc } from "../types";
+import { errorMessage } from "../lib/ipc";
+import { historySubtitle, historyTitle, matchesHistoryQuery } from "../lib/historyDisplay";
 import { formatDuration, methodColor, timeAgo, truncate } from "../lib/utils";
+import { cloneVariableList, reconcileVariableDraftState, variableListsEqual } from "../lib/variableDrafts";
 import { validateVariables } from "../lib/variables";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
@@ -60,7 +64,26 @@ export function Sidebar() {
   const [collectionVariables, setCollectionVariables] = useState<KeyValue[]>([]);
   const [variablesTarget, setVariablesTarget] = useState<Collection | null>(null);
   const [variablesDraft, setVariablesDraft] = useState<KeyValue[]>([]);
+  const [variablesConflicts, setVariablesConflicts] = useState<string[]>([]);
+  const variablesTargetRef = useRef<Collection | null>(null);
+  const variablesBaseRef = useRef<KeyValue[]>([]);
+  const variablesDraftRef = useRef<KeyValue[]>([]);
+  const variablesConflictsRef = useRef<string[]>([]);
   const [historySearch, setHistorySearch] = useState("");
+
+  const setVariablesDraftSafe = (next: KeyValue[]) => {
+    variablesDraftRef.current = next;
+    setVariablesDraft(next);
+  };
+  const setVariablesConflictsSafe = (next: string[]) => {
+    variablesConflictsRef.current = next;
+    setVariablesConflicts(next);
+  };
+  const closeCollectionVariables = () => {
+    variablesTargetRef.current = null;
+    setVariablesTarget(null);
+    setVariablesConflictsSafe([]);
+  };
 
   useEffect(() => {
     setExpanded((current) => {
@@ -120,26 +143,89 @@ export function Sidebar() {
   };
 
   const openCollectionVariables = (collection: Collection) => {
-    setVariablesTarget(collection);
-    setVariablesDraft(structuredClone(collection.variables ?? []));
+    const latest = useAppStore.getState().collections.find((item) => item.id === collection.id) ?? collection;
+    const variables = cloneVariableList(latest.variables ?? []);
+    variablesTargetRef.current = latest;
+    variablesBaseRef.current = cloneVariableList(variables);
+    setVariablesTarget(latest);
+    setVariablesDraftSafe(variables);
+    setVariablesConflictsSafe([]);
   };
 
-  const submitCollectionVariables = async () => {
-    if (!variablesTarget) return;
-    const variableError = validateVariables(variablesDraft);
+  // Merge remote collection variable changes into the open editor; conflicts
+  // stay local and block a normal save until explicitly resolved.
+  useEffect(() => {
+    const target = variablesTargetRef.current;
+    if (!target) return;
+    const remote = collections.find((item) => item.id === target.id);
+    if (!remote) {
+      toast.warning(`集合“${target.name}”已被删除，集合变量编辑已关闭`);
+      closeCollectionVariables();
+      return;
+    }
+    const remoteVariables = remote.variables ?? [];
+    if (variableListsEqual(variablesBaseRef.current, remoteVariables)) return;
+    const reconciled = reconcileVariableDraftState(
+      {
+        base: variablesBaseRef.current,
+        draft: variablesDraftRef.current,
+        conflicts: variablesConflictsRef.current,
+      },
+      remoteVariables,
+    );
+    variablesBaseRef.current = cloneVariableList(remoteVariables);
+    variablesTargetRef.current = remote;
+    setVariablesTarget(remote);
+    setVariablesDraftSafe(reconciled.draft);
+    setVariablesConflictsSafe(reconciled.conflicts);
+  }, [collections]);
+
+  const submitCollectionVariables = async (force = false) => {
+    const target = variablesTargetRef.current;
+    if (!target) return;
+    const variableError = validateVariables(variablesDraftRef.current);
     if (variableError) {
       window.alert(variableError);
       return;
     }
-    const saved = await saveCollection({ ...variablesTarget, variables: variablesDraft });
+    if (!force && variablesConflictsRef.current.length > 0) return;
+    const latest = useAppStore.getState().collections.find((item) => item.id === target.id) ?? target;
+    const revision = latest.revision;
+    const saved = await saveCollection({
+      ...latest,
+      variables: cloneVariableList(variablesDraftRef.current),
+      ...(revision !== undefined ? { revision } : {}),
+    });
     if (!saved) return;
-    setVariablesTarget(null);
+    closeCollectionVariables();
+  };
+
+  const reloadCollectionRemote = async () => {
+    try {
+      await useAppStore.getState().reloadCollections();
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return;
+    }
+    const target = variablesTargetRef.current;
+    if (!target) return;
+    const remote = useAppStore.getState().collections.find((item) => item.id === target.id);
+    if (!remote) {
+      closeCollectionVariables();
+      return;
+    }
+    const remoteVariables = cloneVariableList(remote.variables ?? []);
+    variablesBaseRef.current = cloneVariableList(remoteVariables);
+    variablesTargetRef.current = remote;
+    setVariablesTarget(remote);
+    setVariablesDraftSafe(remoteVariables);
+    setVariablesConflictsSafe([]);
   };
 
   const filteredHistory = useMemo(() => {
     const value = historySearch.trim().toLowerCase();
     if (!value) return history;
-    return history.filter((entry) => entry.name.toLowerCase().includes(value) || entry.url.toLowerCase().includes(value));
+    return history.filter((entry) => matchesHistoryQuery(entry, value));
   }, [history, historySearch]);
 
   return (
@@ -258,11 +344,11 @@ export function Sidebar() {
                 >
                   <div className="flex w-full items-center gap-1.5">
                     <span className={`method-badge shrink-0 ${methodColor(entry.method)}`}>{entry.method}</span>
-                    <span className="min-w-0 flex-1 truncate text-ui-sm text-[var(--text)]">{entry.name || entry.url}</span>
+                    <span className="min-w-0 flex-1 truncate text-ui-sm text-[var(--text)]">{historyTitle(entry)}</span>
                     <span className={`shrink-0 font-mono text-ui-xs ${entry.status >= 400 ? "text-rose-400" : entry.status >= 300 ? "text-amber-400" : "text-emerald-400"}`}>{entry.status || "ERR"}</span>
                   </div>
                   <div className="flex w-full items-center gap-2 pl-0.5 text-ui-xs text-[var(--text-faint)]">
-                    <span className="min-w-0 flex-1 truncate">{truncate(entry.url, 46)}</span>
+                    <span className="min-w-0 flex-1 truncate">{entry.url ? truncate(entry.url, 46) : historySubtitle(entry)}</span>
                     <span>{formatDuration(entry.durationMs)}</span>
                     <span>{timeAgo(entry.createdAt)}</span>
                   </div>
@@ -336,24 +422,39 @@ export function Sidebar() {
         <Modal
           title={`集合变量 · ${variablesTarget.name}`}
           subtitle="变量仅在该集合内的请求中生效；加密变量会进入历史脱敏范围"
-          onClose={() => setVariablesTarget(null)}
+          onClose={closeCollectionVariables}
           width="max-w-2xl"
           footer={
             <>
-              <button className="btn" onClick={() => setVariablesTarget(null)}>
+              <button className="btn" onClick={closeCollectionVariables}>
                 取消
               </button>
               <button
                 className="btn btn-primary"
-                disabled={Boolean(validateVariables(variablesDraft))}
-                onClick={() => void submitCollectionVariables()}
+                disabled={Boolean(validateVariables(variablesDraft)) || variablesConflicts.length > 0}
+                onClick={() => void submitCollectionVariables(false)}
               >
                 保存
               </button>
             </>
           }
         >
-          <VariablesEditor variables={variablesDraft} onChange={setVariablesDraft} />
+          {variablesConflicts.length > 0 ? (
+            <div className="mb-3 rounded-md border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-ui-xs text-amber-500">
+              <div>
+                远端集合变量已更新，以下变量与本地草稿冲突：<span className="font-mono">{variablesConflicts.join("、")}</span>。其余远端修改已自动合并，冲突解决前无法普通保存。
+              </div>
+              <div className="mt-2 flex items-center justify-end gap-2">
+                <button className="btn h-6 px-2 text-ui-xs" onClick={() => void reloadCollectionRemote()}>
+                  重新加载远端
+                </button>
+                <button className="btn h-6 px-2 text-ui-xs" onClick={() => void submitCollectionVariables(true)}>
+                  保留我的（覆盖远端）
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <VariablesEditor variables={variablesDraft} onChange={setVariablesDraftSafe} />
         </Modal>
       ) : null}
     </aside>

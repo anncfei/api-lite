@@ -94,3 +94,12 @@ variables_apply(scope, id, set: Record<string,string>, removed: string[]) -> boo
 - 环境、集合、全局变量保存携带修订号；保存时修订号不一致返回冲突，不覆盖其他窗口的修改。`variables_apply` 仍按 delta 原子合并。
 - 脚本写回的 secret 标记来自前端保存的 secret 集合/变量来源；仅新创建且名称未标记 secret 的变量保持普通变量。Done 中的 `variable_secret_updates` 供前端维护本地 secret 标记。
 - secret 变量解析保留 taint 元数据，`safeRequest` 使用实际 secret 值做历史脱敏，运行时请求仍发送真实值。
+
+### v0.2.6：secret 来源、短值策略与写回修订号
+
+- 变量解析和 secret 来源统一按 `runtime > environment > collection > globals` 建立生效值与生效 owner；`collectVariables` 的 secret 标记顺序与值解析顺序一致，`secretValues` 只取当前生效 owner 且标记为 secret 的值。safe URL/headers/body/form 字段都使用同一来源信息，Basic/Bearer/API Key 与 query auth 引用短 secret 时仍通过 taint 整体脱敏。
+- `MIN_SECRET_SCRUB_LEN = 4`：空或仅空白的 secret 值、少于 4 个字符的新 secret 值在前后端保存时均被拒绝（既有短值读取不报错）；值级擦除与变体只处理可用 secret，短/空 secret 仅依赖引用级 taint。脚本 `__isSecret` 改为精确匹配，不再用子串命中常见短值。
+- secret 变体覆盖字面值、与 `encodeURIComponent` 对齐的 percent-encoding、标准 base64、无 padding base64url 和 JSON 转义，前后端固定向量保持一致。
+- `variables_apply` 返回 `{ applied, revision }`：资源不存在为 `applied=false, revision=null`；无变更但资源存在返回当前 revision；成功写入返回单调递增 revision（global 以 `globalVariablesRevision` 为准）。`db.blocking` 调用方不再持有数据库锁跨 await；并发串行 apply 保持顺序，前端按 `(scope,id)` 队列调用。
+- 前端 Done 乐观合并后同步 apply revision（取最大值，防乱序回退）；`applied=false` 或 IPC 失败时重新加载对应 scope 并提示“脚本变量未保存”，不保留陈旧 revision。
+- 环境/集合/全局变量草稿只在弹窗打开或切换对象时初始化；外部变更通过 `reconcileVariableDraft` 纯函数合并：仅远端变更自动合入并更新 base revision，仅本地变更保留，同 key 双向修改产生冲突并要求用户显式选择“重新加载”或“保留我的”，不存在冲突时不产生误报 `CONFLICT`。

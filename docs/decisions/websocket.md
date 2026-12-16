@@ -41,3 +41,9 @@ WebSocket 面板需要持续显示调试消息。v0.2.2 只限制了出站队列
 - 发送占用预算直到写入 WebSocket；发送失败/取消释放预算；连接关闭释放连接及其排队消息。
 - WebSocket 握手等待纳入取消 token；连接中 UI 的“断开”按钮可用，取消后后端清理 manager 槽并发送唯一 `closed` 终态（用户取消原因，非成功连接）。
 - 握手失败、取消、超时路径清理连接管理器条目；不让旧 token 影响同 id 的新连接。
+
+### v0.2.6：连接 generation
+
+- `WsManager` 为每次 `begin` 分配单调递增 generation；`remove`/`close` 清理按 `(id, generation)` 作用域执行，旧连接任务完成、失败或关闭时不会移除同 id 新连接。
+- 前端继续按 `sessionId` 过滤事件；旧 session 的 batch/closed/error 不影响新 session，手写 store 行为测试覆盖。
+- Rust 单测覆盖同 id 连续 begin（旧 cleanup 不影响新连接收发）与按 generation 关闭。

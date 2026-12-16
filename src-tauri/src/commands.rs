@@ -106,7 +106,7 @@ pub async fn environment_delete(id: String, state: State<'_, AppState>) -> Resul
 }
 
 /// Merge a script delta into an environment, collection, or the global scope.
-/// Returns `false` when the target no longer exists.
+/// Returns `applied=false` when the target no longer exists.
 #[tauri::command]
 pub async fn variables_apply(
     scope: String,
@@ -115,7 +115,7 @@ pub async fn variables_apply(
     removed: Vec<String>,
     secret_updates: Option<Vec<String>>,
     state: State<'_, AppState>,
-) -> Result<bool, String> {
+) -> Result<crate::db::VariableApplyResult, String> {
     let db = state.db.clone();
     let secret_updates = secret_updates.unwrap_or_default();
     db.blocking(move |db| {
@@ -354,25 +354,15 @@ pub async fn backup_restore(
     name: String,
     acknowledge_legacy: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let path = state.paths.backup_file(&name).map_err(err_string)?;
-    let inspection = crate::db::inspect_backup_file(&path);
-    if inspection
-        .get("containsLegacyHistory")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        && !acknowledge_legacy.unwrap_or(false)
-    {
-        return Err(
-            "RESTORE_LEGACY_CONFIRM: 该备份包含旧版历史记录，可能含明文秘密，需要显式确认"
-                .to_string(),
-        );
-    }
     let db = state.db.clone();
     let paths = state.paths.clone();
-    db.blocking(move |db| db.schedule_restore(&paths, &path))
-        .await
-        .map_err(err_string)
+    db.blocking(move |db| {
+        db.schedule_restore_checked(&paths, &path, acknowledge_legacy.unwrap_or(false))
+    })
+    .await
+    .map_err(err_string)
 }
 
 #[tauri::command]

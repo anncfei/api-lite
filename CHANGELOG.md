@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.6] - 2026-12-16
+
+安全、恢复与变量一致性硬化：关闭 v0.2.5 审计的 P1/P2 门禁，为 Runner 前冻结可靠性与隐私契约。
+
+- secret 变量解析统一按 `runtime > environment > collection > globals` 选择生效值、生效 secret 标记与值级擦除列表；修正跨作用域同名 secret/非 secret 错配，safe URL、headers、body、GraphQL/form 与测试脚本共用同一 taint 来源；header key 引用 secret 时一并脱敏。
+- 加密变量校验拒绝空白值、少于 4 个字符或 Unicode 码点不足 4 的值；值级脱敏覆盖原值、统一 percent-encoding、标准 base64、base64url 与 JSON 转义，前端与 Rust 使用相同固定向量。脚本 `__isSecret` 改为精确匹配，避免 `test`/`1` 之类的子串误 taint。
+- `variables_apply` 返回 `{ applied, revision }`；前端按作用域串行应用脚本 delta，成功时单调更新环境/集合/全局 revision，资源被删除或写失败时重新加载并提示。环境、集合、全局变量编辑器引入 base/draft/remote 合并：仅远端变化自动合入，仅本地变化保留，同一 key 双方修改才显示冲突并要求显式选择；打开弹窗期间外部更新不再清空未保存草稿，修复脚本写入后首次保存必然 CONFLICT 的工作流。
+- metadata 历史不再保存 URL（协议/主机/路径/查询/片段）、请求名、请求头、请求体、响应、断言与脚本，仅保留方法/状态/耗时/大小/时间/记录 ID；redacted 档 `redact_url` 始终移除 fragment，并修复 query/fragment 敏感参数与迁移历史路径残留。`legacy_history_pending` 期间后端拒绝新历史写入，Done 返回 `historyError` 并提示，避免清空/降级时误伤待处置期间的新记录。
+- 备份恢复链路先对当前数据库执行 `VACUUM INTO pre-restore-<时间戳>.db` 一致性快照并校验可读，再写 restore marker；快照或 marker 失败不覆盖当前库。备份列表统一标记 `unreadable`、`isRestoreSafety`、`requiresConfirmation`，后端强制确认 `pre-v3-*`、`pre-v4-sensitive-*`、损坏备份与含旧历史的库；`pre-restore-*` 不参与普通轮转，可显式删除。设置文案明确只有应用内更新会在备份失败时中止安装，手动安装包升级需先手动备份。
+- 脚本 prelude 封闭内部状态、冻结 `pm`/`console`/`chai` 命名空间并捕获内建函数，脚本无法改写 `__secretRead`/`__collect` 或绕过 taint；读取 secret 后脚本写入变量保守标记为 secret。HTTP 请求在预请求/测试脚本、响应流、历史写入前检查取消，以历史提交为单终界：提交前取消清理临时文件、不写历史且只发一次 `Error{cancelled}`，提交后不再发取消终态。
+- WebSocket 连接表加入单调 generation，`begin` 替换同 id 连接后旧任务清理只作用于自己的 `(id, generation)`，不会删除新连接；前端仍按 sessionId 过滤旧事件。
+- 测试增至 208：Rust 114 + Web 82 + E2E 12（扩展变量弹窗保存/无冲突、metadata 隐私与备份创建场景）。
+
 ## [0.2.5] - 2026-12-15
 
 历史秘密脱敏与资源边界补丁：secret 来源感知、v3 历史显式处置、WebSocket 出站预算与取消/一致性补强。

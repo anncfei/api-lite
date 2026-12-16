@@ -32,7 +32,9 @@ export function LegacyHistoryDialog() {
           <div className="text-ui-sm leading-relaxed text-[var(--text-soft)]">
             数据库中有 <b className="text-[var(--text)]">{legacy.count}</b> 条来自旧版本的历史记录。
             它们可能包含当年未脱敏的 URL、请求头、请求体、响应或断言内容，并可能保存为明文。
-            在继续使用前请选择如何处理。
+            在继续使用前请选择如何处理。清空会删除全部旧版历史；降级会把旧版记录改写为最小元数据：
+            仅保留方法、状态码、耗时、响应大小、时间与记录 ID，不保留 URL（协议/主机/路径/查询/片段）、
+            请求名、请求头、请求体、响应内容或断言。
           </div>
         </div>
 
@@ -40,7 +42,7 @@ export function LegacyHistoryDialog() {
           <button
             className="btn btn-primary h-auto w-full items-start justify-start gap-3 py-2.5 text-left"
             onClick={() => {
-              if (window.confirm("清空全部旧历史？此操作不可恢复，且会执行磁盘擦除。")) {
+              if (window.confirm("清空全部旧版历史？这会删除所有旧版历史记录，不可恢复，且会执行 VACUUM 磁盘擦除。")) {
                 void resolveLegacyHistory("clear").then(
                   () => toast.success("旧历史已清空"),
                   (error) => toast.error(errorMessage(error)),
@@ -51,14 +53,18 @@ export function LegacyHistoryDialog() {
             <ShieldAlert size={16} className="mt-0.5 shrink-0" />
             <span>
               <span className="block font-medium">清空历史（推荐）</span>
-              <span className="mt-0.5 block text-ui-xs opacity-80">删除全部旧记录并执行 VACUUM，不可恢复。</span>
+              <span className="mt-0.5 block text-ui-xs opacity-80">删除全部旧版历史记录并执行 VACUUM，不可恢复。</span>
             </span>
           </button>
 
           <button
             className="btn h-auto w-full items-start justify-start gap-3 py-2.5 text-left"
             onClick={() => {
-              if (window.confirm("将旧历史降级为仅保留方法、origin、状态、耗时等元数据？此操作不可恢复。")) {
+              if (
+                window.confirm(
+                  "将全部旧版历史改写为最小元数据（仅保留方法、状态码、耗时、响应大小、时间与记录 ID，不保留 URL、请求名、请求头、请求体、响应与断言）？此操作不可恢复。",
+                )
+              ) {
                 void resolveLegacyHistory("downgrade").then(
                   () => toast.success("旧历史已降级"),
                   (error) => toast.error(errorMessage(error)),
@@ -69,7 +75,9 @@ export function LegacyHistoryDialog() {
             <Database size={16} className="mt-0.5 shrink-0" />
             <span>
               <span className="block font-medium">降级为仅元数据</span>
-              <span className="mt-0.5 block text-ui-xs opacity-80">去掉 URL 路径/查询、请求头、请求体、响应和断言，只保留方法、origin、状态与耗时。</span>
+              <span className="mt-0.5 block text-ui-xs opacity-80">
+                将旧版记录改写为最小元数据：仅保留方法、状态码、耗时、响应大小、时间与记录 ID；不保留 URL（协议/主机/路径/查询/片段）、请求名、请求头、请求体、响应内容或断言。
+              </span>
             </span>
           </button>
 

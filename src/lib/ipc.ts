@@ -12,9 +12,11 @@ import type {
   KeyValue,
   LegacyHistoryStatus,
   RequestDoc,
+  RestoreBackupResult,
   ScriptOutcome,
   SendArgs,
   SettingsMap,
+  VariableApplyResult,
   VariableScope,
   WsConnectArgs,
   WsEvent,
@@ -61,7 +63,7 @@ export const backend = {
     set: Record<string, string>,
     removed: string[],
     secretUpdates: string[] = [],
-  ) => invoke<boolean>("variables_apply", { scope, id, set, removed, secretUpdates }),
+  ) => invoke<VariableApplyResult>("variables_apply", { scope, id, set, removed, secretUpdates }),
   getSettings: () => invoke<SettingsMap>("settings_get"),
   setSetting: (key: string, value: unknown) =>
     invoke<SettingsMap>("settings_set", { patch: { [key]: value } }),
@@ -79,7 +81,7 @@ export const backend = {
   listBackups: () => invoke<BackupInfo[]>("backup_list"),
   deleteBackup: (name: string) => invoke<void>("backup_delete", { name }),
   restoreBackup: (name: string, acknowledgeLegacy = false) =>
-    invoke<void>("backup_restore", { name, acknowledgeLegacy }),
+    invoke<RestoreBackupResult>("backup_restore", { name, acknowledgeLegacy }),
   legacyHistoryStatus: () => invoke<LegacyHistoryStatus>("legacy_history_status"),
   resolveLegacyHistory: (action: "clear" | "downgrade") =>
     invoke<void>("resolve_legacy_history", { action }),

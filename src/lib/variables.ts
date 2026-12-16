@@ -137,10 +137,12 @@ export function maskSecret(value: string): string {
 
 export interface VariableLike {
   key: string;
+  value?: string;
   enabled?: boolean;
+  secret?: boolean;
 }
 
-/** Same rules as the backend: enabled names must be non-empty and unique (case-sensitive). */
+/** Same rules as the backend: enabled names must be non-empty and unique; secrets need at least 4 characters. */
 export function validateVariables(items: VariableLike[]): string | null {
   const seen = new Set<string>();
   for (let index = 0; index < items.length; index += 1) {
@@ -149,6 +151,11 @@ export function validateVariables(items: VariableLike[]): string | null {
     const key = item.key.trim();
     if (!key) return `第 ${index + 1} 行变量名不能为空`;
     if (seen.has(key)) return `变量名重复：${key}`;
+    if (item.secret) {
+      const value = item.value ?? "";
+      if (!value.trim()) return `第 ${index + 1} 行加密变量不能为空`;
+      if (Array.from(value).length < 4) return `第 ${index + 1} 行加密变量至少需要 4 个字符`;
+    }
     seen.add(key);
   }
   return null;
@@ -159,5 +166,9 @@ export function isVariableRowInvalid(items: VariableLike[], index: number): bool
   if (!item || item.enabled === false) return false;
   const key = item.key.trim();
   if (!key) return true;
+  if (item.secret) {
+    const value = item.value ?? "";
+    if (!value.trim() || Array.from(value).length < 4) return true;
+  }
   return items.some((other, otherIndex) => otherIndex !== index && other.enabled !== false && other.key.trim() === key);
 }
