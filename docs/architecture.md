@@ -124,11 +124,17 @@ settings(key, value_json)
 - 更新 minisign 签名强制校验；本地 HTTP 只在测试配置启用。
 - 安装包未做 Authenticode 签名，生产应配置证书。
 
+## 弹窗与交互
+
+- 业务弹窗统一使用 `src/components/Modal.tsx`：`size` 档位、`footer` 插槽、`dismissible` 与 `zLevel`；遮罩/关闭/焦点循环仅在组件内实现。
+- `src/lib/dialogStack.ts` 维护层栈与页面滚动锁；只有栈顶弹窗响应 Escape、遮罩与 Tab；关闭后恢复触发元素焦点。
+- 原生 `window.confirm`/`window.alert` 已移除，统一使用 `ConfirmProvider`/`useConfirm` 的 `confirm`/`notify`；确认请求串行排队，只有确认后才执行破坏性操作。
+
 ## 测试
 
 - Rust：`cargo test`，单测覆盖 HTTP/WS 入站与出站预算、取消单终态、WS 连接代次、QuickJS 沙箱、DPAPI、存储迁移/恢复前备份/脱敏/路径白名单。
-- 前端：Vitest 单测覆盖 request 构建、store 变量/revision/WS ring、cURL、变量来源与 taint、草稿合并、代码生成。
-- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 与慢响应服务，验证请求/响应/取消/WS 帧/入站预算/握手取消/环境变量持久化/历史脱敏/恢复演练/变量校验。
+- 前端：Vitest 单测覆盖 request 构建、store 变量/revision/WS ring、cURL、变量来源与 taint、草稿合并、代码生成与弹窗层栈。
+- E2E：`tests/e2e/smoke.mjs` 通过 CDP 连接真实窗口，启动随机端口 HTTP/WS echo 与慢响应服务，验证请求/响应/取消/WS 帧/入站预算/握手取消/环境变量持久化/历史脱敏/恢复演练/变量校验/弹窗焦点与历史清空确认。
 - 安装/更新：NSIS 静默安装 + 本地 feed 两版本升级（见 `docs/updates.md`）。
 - CI：`.github/workflows/ci.yml` 在 windows-latest 执行 typecheck、前端测试、构建、fmt、clippy -D warnings、Rust 测试。
 

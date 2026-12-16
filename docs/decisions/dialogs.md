@@ -1,0 +1,23 @@
+# ADR-0004：统一弹窗、确认与焦点语义
+
+- 状态：已接受（v0.2.7）
+- 日期：2026-12-16
+
+## 背景
+
+业务弹窗各自实现遮罩、Escape 监听和宽度类；确认操作混用原生 `window.confirm`/`window.alert` 与自定义弹窗。原生确认框会阻塞 WebView、外观与主题不一致，并且容易在异步流程中把“发问”和“执行”拆开——历史清空曾在弹窗打开前清空记录。嵌套弹窗还可能出现 Escape 同时关闭多层、焦点丢失或滚动穿透。
+
+## 决策
+
+- 所有业务弹窗使用 `src/components/Modal.tsx`，通过 `size` 档位（`sm`–`2xl`）控制宽度，页脚使用 `footer` 插槽，视觉（圆角、边框、阴影、遮罩、头部/页脚分隔）只在此维护。
+- `src/lib/dialogStack.ts` 维护弹窗层栈与 `body` 滚动锁计数。只有栈顶层响应 Escape、遮罩点击与 Tab 焦点循环；`dismissible=false` 的强制弹窗（旧历史处置）不响应关闭。
+- `ConfirmProvider`/`useConfirm` 提供应用内 `confirm` 与 `notify`。确认请求用队列串行处理，确认按钮 resolve `true`，取消、X、Escape、遮罩或组件卸载 resolve `false`；只有确认后才执行清空、删除、恢复等操作。
+- 危险操作使用 `tone: "danger"` 与 `.btn-danger`；重要备份删除保留两次确认；通知（`notify`）只提供“知道了”。
+- `Modal` 打开时优先聚焦 `[data-autofocus]`，否则聚焦首个可聚焦控件；Tab 在弹窗内循环；关闭时恢复触发元素焦点。
+- 命令面板也渲染在 `Modal` 中（`zLevel="palette"`），移除自建遮罩与 Escape 监听；确认层使用 `zLevel="confirm"`，保证始终位于业务弹窗与命令面板之上。
+
+## 影响
+
+- 新增/调整业务弹窗时只使用 `Modal` 与 `useConfirm`，禁止原生 `window.confirm`/`window.alert` 或自建 `fixed inset-0` 遮罩。
+- 旧 E2E 依赖 `.z-50` 类名选择弹窗，现改为 `getByRole("dialog", { name })` 语义定位。
+- 测试覆盖：`dialogStack` 单测（栈顶判定、幂等释放、滚动锁恢复）；E2E 覆盖历史清空取消不生效、确认后清空、嵌套确认 Escape 只关闭顶层与焦点恢复。

@@ -118,7 +118,24 @@ export function ImportDialog() {
   if (!open) return null;
 
   return (
-    <Modal onClose={close} title="导入" subtitle="从 cURL、HAR 或 Postman 集合快速迁移请求" width="max-w-3xl">
+    <Modal
+      onClose={close}
+      title="导入"
+      subtitle="从 cURL、HAR 或 Postman 集合快速迁移请求"
+      size="xl"
+      bodyClassName="overflow-auto scroll-thin p-0"
+      footer={
+        <>
+          <button className="btn btn-outline" onClick={close} disabled={busy}>
+            取消
+          </button>
+          <button className="btn btn-primary" onClick={() => void run()} disabled={busy || !text.trim()}>
+            {busy ? <Loader2 size={12} className="animate-spin" /> : null}
+            {busy ? "导入中…" : "导入"}
+          </button>
+        </>
+      }
+    >
       <div className="flex min-h-[460px] flex-col">
         <div className="flex items-center gap-1 border-b border-[var(--border)] px-4 py-2">
           {tabMeta.map((item) => (
@@ -150,15 +167,6 @@ export function ImportDialog() {
             ))}
           </div>
         ) : null}
-        <div className="mt-3 flex items-center justify-end gap-2 border-t border-[var(--border)] px-5 py-3">
-          <button className="btn btn-outline" onClick={close} disabled={busy}>
-            取消
-          </button>
-          <button className="btn btn-primary" onClick={run} disabled={busy || !text.trim()}>
-            {busy ? <Loader2 size={12} className="animate-spin" /> : null}
-            {busy ? "导入中…" : "导入"}
-          </button>
-        </div>
       </div>
     </Modal>
   );

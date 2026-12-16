@@ -35,7 +35,7 @@ export function CodeDialog() {
   if (!open || !tab) return null;
 
   return (
-    <Modal onClose={() => setOpen(false)} title="生成代码" subtitle="把当前请求转换为可执行的代码片段" width="max-w-3xl">
+    <Modal onClose={() => setOpen(false)} title="生成代码" subtitle="把当前请求转换为可执行的代码片段" size="xl">
       <div className="flex min-h-[400px] flex-col">
         <div className="mb-2 flex flex-wrap items-center gap-1">
           {languages.map((item) => (

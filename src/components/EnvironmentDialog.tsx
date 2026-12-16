@@ -11,6 +11,7 @@ import {
   reconcileVariableDraftState,
   variableListsEqual,
 } from "../lib/variableDrafts";
+import { useConfirm } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { VariablesEditor } from "./VariablesEditor";
 
@@ -24,6 +25,7 @@ export function EnvironmentDialog() {
   const saveEnvironment = useAppStore((state) => state.saveEnvironment);
   const deleteEnvironment = useAppStore((state) => state.deleteEnvironment);
   const setActiveEnv = useAppStore((state) => state.setActiveEnv);
+  const { confirm } = useConfirm();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Environment | null>(null);
   const [base, setBase] = useState<Environment | null>(null);
@@ -225,7 +227,13 @@ export function EnvironmentDialog() {
   const remove = async () => {
     const current = draftRef.current;
     if (!current?.id) return;
-    if (!window.confirm(`删除环境“${current.name}”？`)) return;
+    const confirmed = await confirm({
+      title: "删除环境？",
+      message: `删除环境“${current.name}”？`,
+      confirmLabel: "删除",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     await deleteEnvironment(current.id);
     loadedIdRef.current = null;
     setDraftSafe(null);
@@ -237,7 +245,7 @@ export function EnvironmentDialog() {
   if (!open) return null;
 
   return (
-    <Modal onClose={() => setOpen(false)} title="环境变量" subtitle="环境可切换，变量优先级：运行时 > 环境 > 集合 > 全局" width="max-w-4xl">
+    <Modal onClose={() => setOpen(false)} title="环境变量" subtitle="环境可切换，变量优先级：运行时 > 环境 > 集合 > 全局" size="2xl">
       <div className="flex min-h-[460px] gap-4">
         <div className="w-[190px] shrink-0 border-r border-[var(--border)] pr-3">
           <div className="mb-2 flex items-center justify-between">

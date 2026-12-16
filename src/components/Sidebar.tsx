@@ -25,6 +25,7 @@ import { historySubtitle, historyTitle, matchesHistoryQuery } from "../lib/histo
 import { formatDuration, methodColor, timeAgo, truncate } from "../lib/utils";
 import { cloneVariableList, reconcileVariableDraftState, variableListsEqual } from "../lib/variableDrafts";
 import { validateVariables } from "../lib/variables";
+import { useConfirm } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { VariablesEditor } from "./VariablesEditor";
@@ -57,7 +58,9 @@ export function Sidebar() {
   const setImportOpen = useAppStore((state) => state.setImportOpen);
   const setWsOpen = useAppStore((state) => state.setWsOpen);
   const clearHistory = useAppStore((state) => state.clearHistory);
+  const { confirm, notify } = useConfirm();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [clearingHistory, setClearingHistory] = useState(false);
   const [collectionModal, setCollectionModal] = useState(false);
   const [collectionName, setCollectionName] = useState("");
   const [collectionDescription, setCollectionDescription] = useState("");
@@ -126,7 +129,7 @@ export function Sidebar() {
     if (!name) return;
     const variableError = validateVariables(collectionVariables);
     if (variableError) {
-      window.alert(variableError);
+      await notify({ title: "变量无法保存", message: variableError, tone: "warning" });
       return;
     }
     await saveCollection({
@@ -185,7 +188,7 @@ export function Sidebar() {
     if (!target) return;
     const variableError = validateVariables(variablesDraftRef.current);
     if (variableError) {
-      window.alert(variableError);
+      await notify({ title: "变量无法保存", message: variableError, tone: "warning" });
       return;
     }
     if (!force && variablesConflictsRef.current.length > 0) return;
@@ -227,6 +230,22 @@ export function Sidebar() {
     if (!value) return history;
     return history.filter((entry) => matchesHistoryQuery(entry, value));
   }, [history, historySearch]);
+
+  const requestClearHistory = async () => {
+    const confirmed = await confirm({
+      title: "清空历史记录？",
+      message: "将删除全部请求历史，且无法恢复。",
+      confirmLabel: "清空",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+    setClearingHistory(true);
+    try {
+      await clearHistory();
+    } finally {
+      setClearingHistory(false);
+    }
+  };
 
   return (
     <aside className="flex h-full w-full flex-col overflow-hidden bg-[var(--panel)]">
@@ -310,12 +329,34 @@ export function Sidebar() {
                   onOpen={(id) => openRequest(id)}
                   onNew={() => newRequest(collection.id)}
                   onDelete={() => {
-                    if (window.confirm(`删除集合「${collection.name}」及其中的所有请求？`)) void deleteCollection(collection.id);
+                    void (async () => {
+                      if (
+                        await confirm({
+                          title: "删除集合？",
+                          message: `删除集合「${collection.name}」及其中的所有请求？`,
+                          confirmLabel: "删除",
+                          tone: "danger",
+                        })
+                      ) {
+                        await deleteCollection(collection.id);
+                      }
+                    })();
                   }}
                   onVariables={() => openCollectionVariables(collection)}
                   onDeleteRequest={(id) => {
                     if (!id) return;
-                    if (window.confirm("删除这个请求？")) void deleteRequest(id);
+                    void (async () => {
+                      if (
+                        await confirm({
+                          title: "删除请求？",
+                          message: "删除这个请求？",
+                          confirmLabel: "删除",
+                          tone: "danger",
+                        })
+                      ) {
+                        await deleteRequest(id);
+                      }
+                    })();
                   }}
                 />
               ))
@@ -327,8 +368,12 @@ export function Sidebar() {
           <div className="flex items-center justify-between px-3 py-1.5">
             <span className="text-ui-xs text-[var(--text-faint)]">{history.length} 条最近请求</span>
             {history.length > 0 ? (
-              <button className="text-ui-xs text-[var(--text-faint)] hover:text-[var(--danger)]" onClick={() => window.confirm("清空全部历史？") && void clearHistory()}>
-                清空
+              <button
+                className="text-ui-xs text-[var(--text-faint)] hover:text-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => void requestClearHistory()}
+                disabled={clearingHistory}
+              >
+                {clearingHistory ? "清空中…" : "清空"}
               </button>
             ) : null}
           </div>
@@ -390,6 +435,7 @@ export function Sidebar() {
         <Modal
           title="新建集合"
           subtitle="集合用于组织同一项目的请求与环境变量"
+          size="md"
           onClose={() => setCollectionModal(false)}
           footer={
             <>
@@ -423,7 +469,7 @@ export function Sidebar() {
           title={`集合变量 · ${variablesTarget.name}`}
           subtitle="变量仅在该集合内的请求中生效；加密变量会进入历史脱敏范围"
           onClose={closeCollectionVariables}
-          width="max-w-2xl"
+          size="lg"
           footer={
             <>
               <button className="btn" onClick={closeCollectionVariables}>
