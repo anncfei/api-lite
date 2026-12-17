@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   listEnvironments: vi.fn(),
   listCollections: vi.fn(),
   listHistory: vi.fn(),
+  clearHistory: vi.fn(),
   listRequests: vi.fn(),
   setSetting: vi.fn(),
 }));
@@ -40,7 +41,7 @@ vi.mock("../ipc", () => ({
     saveGlobalVariables: mocks.saveGlobalVariables,
     listHistory: mocks.listHistory,
     deleteHistory: vi.fn(),
-    clearHistory: vi.fn(),
+    clearHistory: mocks.clearHistory,
     createBackup: mocks.createBackup,
     createSensitiveBackup: vi.fn(),
     listBackups: mocks.listBackups,
@@ -70,6 +71,7 @@ vi.mock("../ipc", () => ({
 vi.mock("sonner", () => ({ toast: toastMock }));
 
 import { enqueueVariableApply, useAppStore } from "../../store";
+import { pushDialogLayer } from "../dialogStack";
 import type {
   Collection,
   Environment,
@@ -142,6 +144,7 @@ function seed(overrides: {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.listHistory.mockResolvedValue([]);
+  mocks.clearHistory.mockResolvedValue(undefined);
   mocks.listBackups.mockResolvedValue([]);
   mocks.listEnvironments.mockResolvedValue([]);
   mocks.listCollections.mockResolvedValue([]);
@@ -437,5 +440,53 @@ describe("backup and save actions", () => {
     expect(tab.request.url).toBe("");
     expect(tab.request.name).toBe("仅元数据记录");
     expect(tab.request.method).toBe("GET");
+  });
+});
+
+describe("single-flight destructive actions and dialog guard", () => {
+  it("deduplicates clearHistory while the first call is pending", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mocks.clearHistory.mockReturnValueOnce(gate);
+    const first = useAppStore.getState().clearHistory();
+    await expect(useAppStore.getState().clearHistory()).resolves.toBeUndefined();
+    expect(mocks.clearHistory).toHaveBeenCalledTimes(1);
+    release();
+    await first;
+    await useAppStore.getState().clearHistory();
+    expect(mocks.clearHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns null for a duplicate restore and reloads backups after success", async () => {
+    const result = { backup: "dup.db", preRestoreBackup: "pre-restore-dup.db" };
+    let release!: (value: typeof result) => void;
+    const gate = new Promise<typeof result>((resolve) => {
+      release = resolve;
+    });
+    mocks.restoreBackup.mockReturnValueOnce(gate);
+    const first = useAppStore.getState().restoreBackup("dup.db", true);
+    await expect(useAppStore.getState().restoreBackup("dup.db", true)).resolves.toBeNull();
+    expect(mocks.restoreBackup).toHaveBeenCalledTimes(1);
+    release(result);
+    await expect(first).resolves.toEqual(result);
+    expect(mocks.listBackups).toHaveBeenCalled();
+  });
+
+  it("blocks opening the command palette while a dialog layer is active", () => {
+    useAppStore.setState({ commandOpen: false });
+    const remove = pushDialogLayer(Symbol("test-dialog"));
+    try {
+      useAppStore.getState().setCommandOpen(true);
+      expect(useAppStore.getState().commandOpen).toBe(false);
+      useAppStore.getState().setCommandOpen(false);
+      expect(useAppStore.getState().commandOpen).toBe(false);
+    } finally {
+      remove();
+    }
+    useAppStore.getState().setCommandOpen(true);
+    expect(useAppStore.getState().commandOpen).toBe(true);
+    useAppStore.getState().setCommandOpen(false);
   });
 });

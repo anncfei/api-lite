@@ -226,20 +226,25 @@ export function EnvironmentDialog() {
 
   const remove = async () => {
     const current = draftRef.current;
-    if (!current?.id) return;
-    const confirmed = await confirm({
-      title: "删除环境？",
-      message: `删除环境“${current.name}”？`,
-      confirmLabel: "删除",
-      tone: "danger",
-    });
-    if (!confirmed) return;
-    await deleteEnvironment(current.id);
-    loadedIdRef.current = null;
-    setDraftSafe(null);
-    setSelectedId(null);
-    setBaseSafe(null);
-    setConflictsSafe([]);
+    if (!current?.id || busy) return;
+    setBusy(true);
+    try {
+      const confirmed = await confirm({
+        title: "删除环境？",
+        message: `删除环境“${current.name}”？`,
+        confirmLabel: "删除",
+        tone: "danger",
+      });
+      if (!confirmed) return;
+      await deleteEnvironment(current.id);
+      loadedIdRef.current = null;
+      setDraftSafe(null);
+      setSelectedId(null);
+      setBaseSafe(null);
+      setConflictsSafe([]);
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (!open) return null;
@@ -309,7 +314,7 @@ export function EnvironmentDialog() {
               </div>
 
               <div className="mt-3 flex items-center justify-between">
-                <button className="btn btn-ghost h-7 text-[var(--danger)]" onClick={remove} disabled={!draft.id}>
+                <button className="btn btn-ghost h-7 text-[var(--danger)]" onClick={remove} disabled={!draft.id || busy}>
                   删除环境
                 </button>
                 <div className="flex gap-2">

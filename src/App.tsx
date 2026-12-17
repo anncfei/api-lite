@@ -13,6 +13,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { WsPanel } from "./components/WsPanel";
 import { Modal } from "./components/Modal";
 import { LegacyHistoryDialog } from "./components/LegacyHistoryDialog";
+import { getDialogDepth } from "./lib/dialogStack";
 
 export default function App() {
   const bootstrapped = useAppStore((state) => state.bootstrapped);
@@ -65,6 +66,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (getDialogDepth() > 0) return;
       const mod = event.ctrlKey || event.metaKey;
       if (!mod) return;
       if (event.key.toLowerCase() === "k") {
@@ -148,7 +150,7 @@ export default function App() {
       <div className="w-[276px] shrink-0 border-r border-[var(--border)]">
         <Sidebar />
       </div>
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col" data-app-main="" tabIndex={-1}>
         <TabBar />
         <div className="min-h-0 flex-1">
           <RequestPanel />

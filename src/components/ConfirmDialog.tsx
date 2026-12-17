@@ -1,4 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { AlertTriangle, Info, ShieldAlert } from "lucide-react";
 import { Modal } from "./Modal";
 
@@ -27,8 +37,10 @@ export interface DialogController {
 }
 
 type DialogRequest =
-  | { kind: "confirm"; options: ConfirmOptions; resolve: (confirmed: boolean) => void }
-  | { kind: "notify"; options: NotifyOptions; resolve: () => void };
+  | { id: number; kind: "confirm"; options: ConfirmOptions; resolve: (confirmed: boolean) => void }
+  | { id: number; kind: "notify"; options: NotifyOptions; resolve: () => void };
+
+export const CONFIRM_ARM_MS = 300;
 
 const DialogContext = createContext<DialogController | null>(null);
 
@@ -41,11 +53,14 @@ export function useConfirm(): DialogController {
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const queueRef = useRef<DialogRequest[]>([]);
   const activeRef = useRef<DialogRequest | null>(null);
+  const nextIdRef = useRef(0);
+  const lastSettleAtRef = useRef<number | null>(null);
   const [active, setActive] = useState<DialogRequest | null>(null);
 
-  const settle = useCallback((result: boolean) => {
+  const settle = useCallback((id: number, result: boolean) => {
     const current = activeRef.current;
-    if (!current) return;
+    if (!current || current.id !== id) return;
+    lastSettleAtRef.current = Date.now();
     activeRef.current = null;
     queueRef.current.shift();
     if (current.kind === "confirm") current.resolve(result);
@@ -66,7 +81,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const confirm = useCallback(
     (options: ConfirmOptions) =>
       new Promise<boolean>((resolve) => {
-        enqueue({ kind: "confirm", options, resolve });
+        enqueue({ id: ++nextIdRef.current, kind: "confirm", options, resolve });
       }),
     [enqueue],
   );
@@ -74,7 +89,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const notify = useCallback(
     (options: NotifyOptions) =>
       new Promise<void>((resolve) => {
-        enqueue({ kind: "notify", options, resolve });
+        enqueue({ id: ++nextIdRef.current, kind: "notify", options, resolve });
       }),
     [enqueue],
   );
@@ -91,10 +106,15 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const controller = useMemo(() => ({ confirm, notify }), [confirm, notify]);
+  const armedAfter = lastSettleAtRef.current === null ? 0 : lastSettleAtRef.current + CONFIRM_ARM_MS;
+
   return (
-    <DialogContext.Provider value={{ confirm, notify }}>
+    <DialogContext.Provider value={controller}>
       {children}
-      {active ? <ConfirmDialogHost request={active} onSettle={settle} /> : null}
+      {active ? (
+        <ConfirmDialogHost key={active.id} request={active} armedAfter={armedAfter} onSettle={settle} />
+      ) : null}
     </DialogContext.Provider>
   );
 }
@@ -105,31 +125,77 @@ function toneIcon(tone: DialogTone) {
   return <Info size={18} className="mt-0.5 shrink-0 text-[var(--accent)]" />;
 }
 
-function ConfirmDialogHost({ request, onSettle }: { request: DialogRequest; onSettle: (result: boolean) => void }) {
+function ConfirmDialogHost({
+  request,
+  armedAfter,
+  onSettle,
+}: {
+  request: DialogRequest;
+  armedAfter: number;
+  onSettle: (id: number, result: boolean) => void;
+}) {
   const options = request.options;
   const tone = options.tone ?? "info";
+  const settlingRef = useRef(false);
+  const [armed, setArmed] = useState(() => Date.now() >= armedAfter);
+
+  useEffect(() => {
+    if (Date.now() >= armedAfter) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    const timer = window.setTimeout(() => setArmed(true), Math.max(0, armedAfter - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [armedAfter]);
+
+  const settleOnce = (result: boolean, event?: MouseEvent<HTMLButtonElement>, requireArmed = false) => {
+    if (event?.detail && event.detail > 1) return;
+    if (requireArmed && (!armed || Date.now() < armedAfter)) return;
+    if (settlingRef.current) return;
+    settlingRef.current = true;
+    onSettle(request.id, result);
+  };
+  const settleDismiss = () => {
+    if (settlingRef.current) return;
+    settlingRef.current = true;
+    onSettle(request.id, false);
+  };
 
   return (
     <Modal
       title={options.title}
-      onClose={() => onSettle(false)}
+      onClose={settleDismiss}
       size="sm"
       zLevel="confirm"
       footer={
         request.kind === "confirm" ? (
           <>
-            <button className="btn btn-outline" data-autofocus onClick={() => onSettle(false)}>
+            <button
+              className="btn btn-outline"
+              data-autofocus
+              data-confirm-cancel=""
+              onClick={(event) => settleOnce(false, event)}
+            >
               {request.options.cancelLabel ?? "取消"}
             </button>
             <button
               className={tone === "danger" ? "btn btn-danger" : "btn btn-primary"}
-              onClick={() => onSettle(true)}
+              data-confirm-action=""
+              disabled={!armed}
+              onClick={(event) => settleOnce(true, event, true)}
             >
               {request.options.confirmLabel ?? "确认"}
             </button>
           </>
         ) : (
-          <button className="btn btn-primary" data-autofocus onClick={() => onSettle(false)}>
+          <button
+            className="btn btn-primary"
+            data-autofocus
+            data-confirm-action=""
+            disabled={!armed}
+            onClick={(event) => settleOnce(false, event, true)}
+          >
             {request.options.closeLabel ?? "知道了"}
           </button>
         )

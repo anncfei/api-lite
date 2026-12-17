@@ -21,3 +21,11 @@
 - 新增/调整业务弹窗时只使用 `Modal` 与 `useConfirm`，禁止原生 `window.confirm`/`window.alert` 或自建 `fixed inset-0` 遮罩。
 - 旧 E2E 依赖 `.z-50` 类名选择弹窗，现改为 `getByRole("dialog", { name })` 语义定位。
 - 测试覆盖：`dialogStack` 单测（栈顶判定、幂等释放、滚动锁恢复）；E2E 覆盖历史清空取消不生效、确认后清空、嵌套确认 Escape 只关闭顶层与焦点恢复。
+
+## v0.2.8 硬化
+
+- 确认框主操作（确认/通知）在打开或切换到下一请求后有 300 ms 冷却，且忽略 `event.detail > 1` 的连点；`ConfirmDialogHost` 按 request id 重建，取消不受冷却限制。重要备份两步确认因此不会在双击下穿透。
+- 全局快捷键在 `getDialogDepth() > 0` 时全部禁用（Ctrl+K/Ctrl+S/Ctrl+Enter/Ctrl+T/Ctrl+W）；命令面板不能在更高层弹窗上打开，只能从无弹窗状态进入。
+- `Modal` 挂载时仅在 `isTopDialogLayer` 时才自动聚焦；卸载时若仍有更底层弹窗，把焦点交给最上层兄弟弹窗的 `[data-autofocus]`/首个可聚焦元素，否则恢复触发元素，触发元素不可聚焦时回退到 `main[data-app-main]`。
+- 破坏性动作在确认前设置 busy 标记并禁用入口，确认后的异步执行使用 `try/finally` 释放；store 对 `clearHistory`/`restoreBackup` 使用单飞，并发第二次调用直接复用/返回空结果。
+- 测试覆盖：`Modal`/`ConfirmProvider` 组件测试（jsdom）、store 单飞与快捷键守卫单测，以及 E2E 的快捷键守卫、二次确认防双击、嵌套焦点恢复场景。
