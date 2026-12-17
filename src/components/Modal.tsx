@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { isTopDialogLayer, pushDialogLayer } from "../lib/dialogStack";
+import { getDialogDepth, isTopDialogLayer, pushDialogLayer } from "../lib/dialogStack";
 
 type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl";
 
@@ -50,6 +50,14 @@ function focusableElements(panel: HTMLElement): HTMLElement[] {
   });
 }
 
+function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
+  if (!element || !element.isConnected) return false;
+  if (element.matches(":disabled")) return false;
+  if (element.getAttribute("aria-hidden") === "true" || element.closest("[aria-hidden='true']")) return false;
+  if (element.closest("[inert]")) return false;
+  return true;
+}
+
 export function Modal({
   title,
   subtitle,
@@ -77,7 +85,7 @@ export function Modal({
     const removeLayer = pushDialogLayer(token);
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
-    if (panel && !panel.contains(document.activeElement)) {
+    if (isTopDialogLayer(token) && panel && !panel.contains(document.activeElement)) {
       const preferred = panel.querySelector<HTMLElement>("[data-autofocus]");
       const focusables = focusableElements(panel);
       (preferred ?? focusables[0] ?? panel).focus({ preventScroll: true });
@@ -116,7 +124,21 @@ export function Modal({
     return () => {
       window.removeEventListener("keydown", onKey);
       removeLayer();
-      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+      if (getDialogDepth() === 0) {
+        if (canRestoreFocus(previousFocus)) previousFocus.focus({ preventScroll: true });
+        else {
+          const fallback = document.querySelector<HTMLElement>("[data-app-main]") ?? document.body;
+          fallback.focus({ preventScroll: true });
+        }
+      } else {
+        const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+        const top = dialogs.filter((dialog) => dialog !== panelRef.current).at(-1);
+        if (top) {
+          const preferred = top.querySelector<HTMLElement>("[data-autofocus]");
+          const focusables = focusableElements(top);
+          (preferred ?? focusables[0] ?? top).focus({ preventScroll: true });
+        }
+      }
     };
   }, []);
 
@@ -130,6 +152,7 @@ export function Modal({
     <div
       className={`fade-in fixed inset-0 flex overflow-y-auto bg-black/55 p-5 backdrop-blur-[2px] ${align === "top" ? "items-start justify-center pt-[14vh]" : "items-center justify-center"}`}
       style={{ zIndex: zClasses[zLevel] }}
+      data-modal-backdrop=""
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && isTopDialogLayer(tokenRef.current)) close();
       }}
@@ -154,7 +177,7 @@ export function Modal({
               {subtitle ? <p className="mt-0.5 text-ui-sm leading-relaxed text-[var(--text-faint)]">{subtitle}</p> : null}
             </div>
             {canClose ? (
-              <button className="icon-btn shrink-0" onClick={close} aria-label="关闭">
+              <button className="icon-btn shrink-0" onClick={close} aria-label="关闭" data-modal-close="">
                 <X size={15} />
               </button>
             ) : null}

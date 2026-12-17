@@ -61,6 +61,7 @@ export function Sidebar() {
   const { confirm, notify } = useConfirm();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [clearingHistory, setClearingHistory] = useState(false);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [collectionModal, setCollectionModal] = useState(false);
   const [collectionName, setCollectionName] = useState("");
   const [collectionDescription, setCollectionDescription] = useState("");
@@ -232,15 +233,16 @@ export function Sidebar() {
   }, [history, historySearch]);
 
   const requestClearHistory = async () => {
-    const confirmed = await confirm({
-      title: "清空历史记录？",
-      message: "将删除全部请求历史，且无法恢复。",
-      confirmLabel: "清空",
-      tone: "danger",
-    });
-    if (!confirmed) return;
+    if (clearingHistory) return;
     setClearingHistory(true);
     try {
+      const confirmed = await confirm({
+        title: "清空历史记录？",
+        message: "将删除全部请求历史，且无法恢复。",
+        confirmLabel: "清空",
+        tone: "danger",
+      });
+      if (!confirmed) return;
       await clearHistory();
     } finally {
       setClearingHistory(false);
@@ -328,17 +330,24 @@ export function Sidebar() {
                   onToggle={() => toggle(collection.id)}
                   onOpen={(id) => openRequest(id)}
                   onNew={() => newRequest(collection.id)}
+                  busy={deletingKey !== null}
                   onDelete={() => {
                     void (async () => {
-                      if (
-                        await confirm({
+                      if (deletingKey !== null) return;
+                      setDeletingKey(`collection:${collection.id}`);
+                      try {
+                        if (
+                          await confirm({
                           title: "删除集合？",
                           message: `删除集合「${collection.name}」及其中的所有请求？`,
                           confirmLabel: "删除",
                           tone: "danger",
-                        })
-                      ) {
-                        await deleteCollection(collection.id);
+                          })
+                        ) {
+                          await deleteCollection(collection.id);
+                        }
+                      } finally {
+                        setDeletingKey(null);
                       }
                     })();
                   }}
@@ -346,15 +355,21 @@ export function Sidebar() {
                   onDeleteRequest={(id) => {
                     if (!id) return;
                     void (async () => {
-                      if (
-                        await confirm({
+                      if (deletingKey !== null) return;
+                      setDeletingKey(`request:${id}`);
+                      try {
+                        if (
+                          await confirm({
                           title: "删除请求？",
                           message: "删除这个请求？",
                           confirmLabel: "删除",
                           tone: "danger",
-                        })
-                      ) {
-                        await deleteRequest(id);
+                          })
+                        ) {
+                          await deleteRequest(id);
+                        }
+                      } finally {
+                        setDeletingKey(null);
                       }
                     })();
                   }}
@@ -515,6 +530,7 @@ function CollectionTree({
   onToggle,
   onOpen,
   onNew,
+  busy,
   onDelete,
   onVariables,
   onDeleteRequest,
@@ -526,6 +542,7 @@ function CollectionTree({
   onToggle: () => void;
   onOpen: (id: string) => void;
   onNew: () => void;
+  busy: boolean;
   onDelete: () => void;
   onVariables: () => void;
   onDeleteRequest: (id: string) => void;
@@ -553,12 +570,13 @@ function CollectionTree({
         <span className={`method-badge h-[19px] min-w-[40px] text-ui-2xs ${methodColor(request.method)}`}>{request.method}</span>
         <span className={`min-w-0 flex-1 truncate text-ui-sm ${isActive ? "text-[var(--text)]" : "text-[var(--text-soft)]"}`}>{request.name}</span>
         <button
-          className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100"
+          className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100 disabled:opacity-50"
           onClick={(event) => {
             event.stopPropagation();
             onDeleteRequest(request.id);
           }}
           title="删除请求"
+          disabled={busy}
         >
           <Trash2 size={11} />
         </button>
@@ -588,7 +606,7 @@ function CollectionTree({
         >
           <Braces size={11} />
         </button>
-        <button className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100" onClick={onDelete} title="删除集合">
+        <button className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100 disabled:opacity-50" onClick={onDelete} title="删除集合" disabled={busy}>
           <Trash2 size={11} />
         </button>
       </div>

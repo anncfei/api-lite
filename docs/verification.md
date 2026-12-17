@@ -1,7 +1,29 @@
-# v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.8
+
+日期：2026-12-17
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.8_x64-setup.exe`（6,623,767 bytes，6.32 MiB） |
+| SHA-256 | `D451CCA8D3D49926C335F2D56C8D6DE5B52FF5D2EF3DE9B7F621E72CBA78F2EF` |
+| 签名 | `ApiLite_0.2.8_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 114/114、Web 95/95、E2E 15/15（总 224） |
+| 构建门禁 | `npm run verify` 通过；`cargo fmt --check` 通过；clippy（RUSTFLAGS=`-D warnings`）通过；CI windows 通过 |
+| 安装验收 | 在 v0.2.7 上 NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion/FileVersion=0.2.8，22,912,512 bytes；既有数据目录保留并完成 E2E 回归 |
+| 数据库 | `user_version=4`，无 schema 变更 |
+| 回滚方案 | 卸载 0.2.8 后重装 0.2.7；数据库保持 v4，无需迁移 |
+
+- 弹窗与确认：确认框主操作 300 ms 冷却、忽略 `event.detail > 1`、按请求重建；重要备份二次确认双击不删除备份。`Modal` 挂载仅顶层自动聚焦，关闭时优先恢复同层弹窗焦点，否则恢复触发元素或回退 `main[data-app-main]`。
+- 全局快捷键：任一层弹窗打开时禁用 Ctrl+K 等全局快捷键，命令面板不能在更高层弹窗上打开；Escape/Tab/遮罩只作用于栈顶。
+- 单飞与禁用态：清空历史、删除集合/请求/环境、恢复/删除备份、清空本地数据、旧历史处置在确认后只执行一次；store 层 `clearHistory`/`restoreBackup` 单飞，失败恢复并提示。
+- 组件测试（jsdom）：`Modal` 4 项（Tab 陷阱、Escape/遮罩、`dismissible=false`、焦点恢复/回退、嵌套栈顶）与 `ConfirmProvider` 4 项（队列串行、冷却/双击、通知、卸载释放）；store 单飞/快捷键守卫 3 项。
+- E2E（15 项）：新增对话框快捷键守卫、二次确认防双击与嵌套确认焦点恢复；原有 12 项回归及历史清空确认通过。
+- 已知：主 JS chunk 1,139.42 kB（gzip 373.11 kB），Vite >500 kB 提示保留为后续代码分割事项。
 
 ## v0.2.7
 

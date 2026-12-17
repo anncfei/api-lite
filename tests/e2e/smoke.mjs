@@ -153,8 +153,14 @@ try {
   await modal.getByRole("button", { name: "添加变量" }).click();
   await modal.locator('input[placeholder="name"]').last().fill("baseUrl");
   await modal.getByText("变量名重复：baseUrl").waitFor({ state: "visible", timeout: 10000 });
-  await page.keyboard.press("Escape");
-  console.log("Variable validation smoke: ok");
+  await modal.locator("[data-modal-close]").click();
+  await modal.waitFor({ state: "hidden", timeout: 10000 });
+  await page.locator('button[title="管理环境"]').click();
+  const backdropModal = page.getByRole("dialog", { name: "环境变量" });
+  await backdropModal.waitFor({ state: "visible", timeout: 10000 });
+  await page.locator("[data-modal-backdrop]").last().click({ position: { x: 4, y: 4 } });
+  await backdropModal.waitFor({ state: "hidden", timeout: 10000 });
+  console.log("Variable validation and dialog close smoke: ok");
 
   const redactSecret = `redact-${token}`;
   await newRequest(`http://127.0.0.1:${httpPort}/redact?api_key=${redactSecret}`);
@@ -220,8 +226,51 @@ try {
   await page.waitForTimeout(350);
   await settingsAgain.getByRole("button", { name: "立即备份", exact: true }).click();
   await page.waitForFunction(() => document.body.innerText.includes("备份完成"), undefined, { timeout: 15000 });
-  // 嵌套确认弹窗：Escape 只关闭最上层，设置弹窗仍保留；确认弹窗按钮可聚焦。
-  await settingsAgain.getByTitle("永久删除").first().click();
+  await page.keyboard.press("Control+k");
+  await page.waitForTimeout(120);
+  if (await page.getByRole("dialog", { name: "命令面板" }).count()) {
+    throw new Error("Global Ctrl+K opened the command palette behind a dialog");
+  }
+  console.log("Dialog shortcut guard smoke: ok");
+  // 重要备份二次确认不可被双击穿透：第一次确认后 300ms 内点击同一位置不能删除。
+  const sensitiveBackup = await page.evaluate(async () => {
+    const created = await window.__TAURI_INTERNALS__.invoke("backup_create_sensitive");
+    return created?.name ?? null;
+  });
+  if (!sensitiveBackup) throw new Error("Sensitive backup creation did not return a name");
+  await settingsAgain.getByRole("button", { name: "刷新", exact: true }).click();
+  const backupRow = settingsAgain
+    .locator("div")
+    .filter({ has: page.getByText(sensitiveBackup, { exact: false }) })
+    .filter({ has: page.getByTitle("永久删除") })
+    .last();
+  await backupRow.getByTitle("永久删除").click();
+  const firstConfirm = page.getByRole("dialog", { name: "删除备份？" });
+  await firstConfirm.waitFor({ state: "visible", timeout: 10000 });
+  const firstAction = firstConfirm.getByRole("button", { name: "删除", exact: true });
+  const actionBox = await firstAction.boundingBox();
+  if (!actionBox) throw new Error("Delete confirmation button has no bounding box");
+  await page.mouse.click(actionBox.x + actionBox.width / 2, actionBox.y + actionBox.height / 2);
+  const secondConfirm = page.getByRole("dialog", { name: "再次确认删除重要备份？" });
+  await secondConfirm.waitFor({ state: "visible", timeout: 5000 });
+  const secondAction = secondConfirm.getByRole("button", { name: "永久删除", exact: true });
+  const secondActionBox = await secondAction.boundingBox();
+  if (!secondActionBox) throw new Error("Second delete confirmation button has no bounding box");
+  await page.mouse.click(
+    secondActionBox.x + secondActionBox.width / 2,
+    secondActionBox.y + secondActionBox.height / 2,
+  );
+  await page.waitForTimeout(120);
+  if (!(await secondConfirm.isVisible())) throw new Error("Double click bypassed the second backup confirmation");
+  const stillExists = await page.evaluate(async (name) => {
+    const list = await window.__TAURI_INTERNALS__.invoke("backup_list");
+    return list.some((backup) => backup.name === name);
+  }, sensitiveBackup);
+  if (!stillExists) throw new Error("Double click deleted the backup before confirmation settled");
+  await secondConfirm.getByRole("button", { name: "取消", exact: true }).click();
+  await secondConfirm.waitFor({ state: "hidden", timeout: 10000 });
+  // 嵌套确认弹窗：Escape 只关闭最上层，设置弹窗仍保留。
+  await backupRow.getByTitle("永久删除").click();
   const nestedConfirm = page.getByRole("dialog", { name: "删除备份？" });
   await nestedConfirm.waitFor({ state: "visible", timeout: 10000 });
   await page.keyboard.press("Escape");
@@ -231,7 +280,7 @@ try {
   await settingsAgain.waitFor({ state: "hidden", timeout: 10000 });
   const settingsFocusRestored = await page.evaluate(() => document.activeElement?.getAttribute("title") === "设置");
   if (!settingsFocusRestored) throw new Error("Closing the settings dialog did not restore focus to its trigger");
-  console.log("Dialog stack and focus smoke: ok");
+  console.log("Dialog stack, double-click guard, and focus smoke: ok");
   console.log("Backup creation smoke: ok");
 
   await newRequest(`http://127.0.0.1:${httpPort}/sse`);
