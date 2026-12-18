@@ -17,29 +17,29 @@ export function LegacyHistoryDialog() {
   const resolve = async (action: "clear" | "downgrade") => {
     if (busy) return;
     const clearing = action === "clear";
+    const confirmed = await confirm(
+      clearing
+        ? {
+            title: "清空全部旧版历史？",
+            message: "这会删除所有旧版历史记录，不可恢复，且会执行 VACUUM 磁盘擦除。",
+            confirmLabel: "清空",
+            tone: "danger",
+          }
+        : {
+            title: "降级为仅元数据？",
+            message:
+              "将全部旧版历史改写为最小元数据（仅保留方法、状态码、耗时、响应大小、时间与记录 ID，不保留 URL、请求名、请求头、请求体、响应与断言）？此操作不可恢复。",
+            confirmLabel: "降级",
+            tone: "warning",
+          },
+    );
+    if (!confirmed) return;
     setBusy(true);
     try {
-      const confirmed = await confirm(
-        clearing
-          ? {
-              title: "清空全部旧版历史？",
-              message: "这会删除所有旧版历史记录，不可恢复，且会执行 VACUUM 磁盘擦除。",
-              confirmLabel: "清空",
-              tone: "danger",
-            }
-          : {
-              title: "降级为仅元数据？",
-              message:
-                "将全部旧版历史改写为最小元数据（仅保留方法、状态码、耗时、响应大小、时间与记录 ID，不保留 URL、请求名、请求头、请求体、响应与断言）？此操作不可恢复。",
-              confirmLabel: "降级",
-              tone: "warning",
-            },
-      );
-      if (!confirmed) return;
-      await resolveLegacyHistory(action);
-      toast.success(clearing ? "旧历史已清空" : "旧历史已降级");
-    } catch (error) {
-      toast.error(errorMessage(error));
+      const outcome = await resolveLegacyHistory(action);
+      if (outcome.status === "success") {
+        toast.success(clearing ? "旧历史已清空" : "旧历史已降级");
+      }
     } finally {
       setBusy(false);
     }

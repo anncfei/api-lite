@@ -1,18 +1,35 @@
 const inFlight = new Set<string>();
 
-/**
- * Run an async action at most once per key while a previous invocation is
- * still pending. Duplicate callers resolve to the supplied fallback instead of
- * issuing another IPC call or showing another toast.
- */
-export function runSingleFlight<T>(key: string, task: () => Promise<T>, fallback: T): Promise<T> {
-  if (inFlight.has(key)) return Promise.resolve(fallback);
-  inFlight.add(key);
-  return task().finally(() => {
-    inFlight.delete(key);
-  });
+export type FlightResult<T> = { status: "success"; value: T } | { status: "skipped" };
+
+export type ActionOutcome<T = void> =
+  | { status: "success"; value: T }
+  | { status: "skipped" }
+  | { status: "failed"; error: unknown };
+
+function normalizeKeys(keys: string | readonly string[]): string[] {
+  return [...new Set(typeof keys === "string" ? [keys] : keys)];
 }
 
-export function isSingleFlightPending(key: string): boolean {
-  return inFlight.has(key);
+/**
+ * Atomically acquire all resource keys, then run the task. A conflicting
+ * caller gets an explicit skipped result without invoking the task or toast.
+ * Task errors release every key and propagate to the caller.
+ */
+export async function runSingleFlight<T>(
+  keys: string | readonly string[],
+  task: () => Promise<T>,
+): Promise<FlightResult<T>> {
+  const list = normalizeKeys(keys);
+  if (list.some((key) => inFlight.has(key))) return { status: "skipped" };
+  for (const key of list) inFlight.add(key);
+  try {
+    return { status: "success", value: await task() };
+  } finally {
+    for (const key of list) inFlight.delete(key);
+  }
+}
+
+export function isSingleFlightPending(keys: string | readonly string[]): boolean {
+  return normalizeKeys(keys).some((key) => inFlight.has(key));
 }

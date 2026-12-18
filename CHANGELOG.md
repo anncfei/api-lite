@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.9] - 2026-12-18
+
+弹窗栈、破坏性操作结果语义与快捷键守卫补丁：关闭 v0.2.8 复审留下的 2 个 P2 与全部 P3，不改变后端和数据库 schema。
+
+- 焦点恢复：`Modal` 关闭时优先恢复原触发元素（即使它位于父弹窗内部），并检查元素仍已连接、可见、未禁用且不为 `body`；不可恢复时回退到剩余栈顶弹窗的 `[data-autofocus]`/首个可聚焦控件/面板，再回退 `main[data-app-main]`。
+- 弹窗层级：`dialogStack` 动态计算 z-index 并通知所有弹窗订阅，栈顶永远高于其下各层；设置/环境/导入/旧历史/冲突/关闭未保存提示及更新 toast“查看”等入口在已有弹窗时不再抢占焦点，命令面板只能从无弹窗状态打开。
+- 快捷键：白名单内的 Ctrl+K/S/Enter/T/W 在任一层弹窗打开时仍 `preventDefault`，但不执行应用动作；通过共享 `handleAppShortcut` 统一处理。
+- 单飞与结果：`clearHistory`、`deleteCollection`/`deleteRequest`/`deleteEnvironment`、`restoreBackup`/`deleteBackup`/`resetData`、旧历史处置改为返回 `success`/`failed`/`skipped` 结果；备份恢复/删除/重置使用全局互斥键，不同名称也不会并发执行；UI 仅在成功时清空草稿/选中状态，失败保留当前内容。
+- 测试增至 241：Rust 114 + Web 112 + E2E 15；新增 Modal 嵌套焦点/回退/动态 z-index、`singleFlight`、`shortcuts`、`dialogStack`、store 失败/互斥结果、`EnvironmentDialog` 失败保留草稿测试；E2E 增加弹窗内 Ctrl+T 守卫、嵌套弹窗 z-index 与焦点回到行内触发按钮断言。
+
 ## [0.2.8] - 2026-12-17
 
 弹窗、确认与全局快捷键硬化：关闭 v0.2.7 遗留的 3 个 P2，并补齐组件与 E2E 回归。

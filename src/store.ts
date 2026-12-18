@@ -20,12 +20,26 @@ import { backend, closeWs, connectWs, errorMessage, sendHttp, sendWs } from "./l
 import { buildSendArgs, defaultRequest } from "./lib/request";
 import { base64ToBytes, clone, uid } from "./lib/utils";
 import { bumpRevision } from "./lib/variableDrafts";
-import { runSingleFlight } from "./lib/singleFlight";
+import { runSingleFlight, type ActionOutcome } from "./lib/singleFlight";
 import { getDialogDepth } from "./lib/dialogStack";
 import type { WsEvent } from "./types";
 
 const streams = new Map<string, StreamState>();
 const variableApplyQueues = new Map<string, Promise<void>>();
+
+async function runAction<T>(
+  keys: string | readonly string[],
+  task: () => Promise<T>,
+  formatError: (error: unknown) => string = errorMessage,
+): Promise<ActionOutcome<T>> {
+  try {
+    const result = await runSingleFlight(keys, task);
+    return result.status === "skipped" ? { status: "skipped" } : { status: "success", value: result.value };
+  } catch (error) {
+    toast.error(formatError(error));
+    return { status: "failed", error };
+  }
+}
 
 /**
  * Serialize script variable writes per scope target so deltas produced by
@@ -168,9 +182,9 @@ interface AppStore {
   reloadEnvironments: () => Promise<void>;
   reloadSettings: () => Promise<void>;
   reloadHistory: (search?: string) => Promise<void>;
-  resolveLegacyHistory: (action: "clear" | "downgrade") => Promise<void>;
+  resolveLegacyHistory: (action: "clear" | "downgrade") => Promise<ActionOutcome>;
   resolveConflict: (action: "reload" | "overwrite" | "cancel") => Promise<void>;
-  clearHistory: () => Promise<void>;
+  clearHistory: () => Promise<ActionOutcome>;
   setSidebarTab: (tab: SidebarTab) => void;
   setSearch: (value: string) => void;
   setCommandOpen: (open: boolean) => void;
@@ -201,15 +215,15 @@ interface AppStore {
     expectedRevision?: number,
   ) => Promise<{ variables: KeyValue[]; revision: number }>;
   saveCollection: (collection: Collection) => Promise<Collection | null>;
-  deleteCollection: (id: string) => Promise<void>;
-  deleteRequest: (id: string) => Promise<void>;
+  deleteCollection: (id: string) => Promise<ActionOutcome>;
+  deleteRequest: (id: string) => Promise<ActionOutcome>;
   saveEnvironment: (environment: Environment) => Promise<Environment | null>;
-  deleteEnvironment: (id: string) => Promise<void>;
+  deleteEnvironment: (id: string) => Promise<ActionOutcome>;
   loadBackups: () => Promise<void>;
-  createBackup: () => Promise<BackupInfo | null>;
-  restoreBackup: (name: string, acknowledgeLegacy?: boolean) => Promise<RestoreBackupResult | null>;
-  deleteBackup: (name: string) => Promise<void>;
-  resetData: () => Promise<void>;
+  createBackup: () => Promise<ActionOutcome<BackupInfo>>;
+  restoreBackup: (name: string, acknowledgeLegacy?: boolean) => Promise<ActionOutcome<RestoreBackupResult>>;
+  deleteBackup: (name: string) => Promise<ActionOutcome>;
+  resetData: () => Promise<ActionOutcome>;
   wsConnect: (args: { url: string; headers: Array<{ key: string; value: string }>; subprotocols: string[]; verifyTls: boolean; timeoutMs: number }) => Promise<void>;
   wsSend: (kind: string, data: string) => Promise<void>;
   wsClose: () => Promise<void>;
@@ -367,29 +381,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
   reloadHistory: async (search) => set({ history: await backend.listHistory(200, 0, search) }),
 
   clearHistory: async () =>
-    runSingleFlight(
-      "clearHistory",
-      async () => {
-        try {
-          await backend.clearHistory();
-          set({ history: [] });
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      },
-      undefined,
-    ),
+    runAction(["history"], async () => {
+      await backend.clearHistory();
+      set({ history: [] });
+    }),
 
   resolveLegacyHistory: async (action) =>
-    runSingleFlight(
-      `resolveLegacyHistory:${action}`,
-      async () => {
-        await backend.resolveLegacyHistory(action);
-        set({ legacyHistory: { pending: false, count: 0 } });
-        await get().reloadHistory();
-      },
-      undefined,
-    ),
+    runAction(["history"], async () => {
+      await backend.resolveLegacyHistory(action);
+      set({ legacyHistory: { pending: false, count: 0 } });
+      await get().reloadHistory();
+    }),
 
   resolveConflict: async (action) => {
     const conflict = get().conflict;
@@ -437,11 +439,46 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (commandOpen && getDialogDepth() > 0) return;
     set({ commandOpen });
   },
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
-  setEnvOpen: (envOpen) => set({ envOpen }),
-  setImportOpen: (importOpen) => set({ importOpen }),
-  setCodeOpen: (codeOpen) => set({ codeOpen }),
-  setWsOpen: (wsOpen) => set({ wsOpen }),
+  setSettingsOpen: (settingsOpen) => {
+    if (!settingsOpen) return set({ settingsOpen: false });
+    if (getDialogDepth() > 0) {
+      if (!get().commandOpen) return;
+      return set({ commandOpen: false, settingsOpen: true });
+    }
+    set({ settingsOpen: true });
+  },
+  setEnvOpen: (envOpen) => {
+    if (!envOpen) return set({ envOpen: false });
+    if (getDialogDepth() > 0) {
+      if (!get().commandOpen) return;
+      return set({ commandOpen: false, envOpen: true });
+    }
+    set({ envOpen: true });
+  },
+  setImportOpen: (importOpen) => {
+    if (!importOpen) return set({ importOpen: false });
+    if (getDialogDepth() > 0) {
+      if (!get().commandOpen) return;
+      return set({ commandOpen: false, importOpen: true });
+    }
+    set({ importOpen: true });
+  },
+  setCodeOpen: (codeOpen) => {
+    if (!codeOpen) return set({ codeOpen: false });
+    if (getDialogDepth() > 0) {
+      if (!get().commandOpen) return;
+      return set({ commandOpen: false, codeOpen: true });
+    }
+    set({ codeOpen: true });
+  },
+  setWsOpen: (wsOpen) => {
+    if (!wsOpen) return set({ wsOpen: false });
+    if (getDialogDepth() > 0) {
+      if (!get().commandOpen) return;
+      return set({ commandOpen: false, wsOpen: true });
+    }
+    set({ wsOpen: true });
+  },
   clearWsMessages: () => set({ wsMessages: [], wsDropped: 0 }),
 
   openRequest: (id) => {
@@ -715,39 +752,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   deleteCollection: async (id) =>
-    runSingleFlight(
-      `deleteCollection:${id}`,
-      async () => {
-        try {
-          await backend.deleteCollection(id);
-          for (const tab of get().tabs.filter((item) => item.request.collectionId === id)) {
-            get().closeTab(tab.id);
-          }
-          set({ collections: get().collections.filter((item) => item.id !== id) });
-          await get().reloadRequests();
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      },
-      undefined,
-    ),
+    runAction(["entities"], async () => {
+      await backend.deleteCollection(id);
+      for (const tab of get().tabs.filter((item) => item.request.collectionId === id)) {
+        get().closeTab(tab.id);
+      }
+      set({ collections: get().collections.filter((item) => item.id !== id) });
+      await get().reloadRequests();
+    }),
 
   deleteRequest: async (id) =>
-    runSingleFlight(
-      `deleteRequest:${id}`,
-      async () => {
-        try {
-          await backend.deleteRequest(id);
-          for (const tab of get().tabs.filter((item) => item.request.id === id)) {
-            get().closeTab(tab.id);
-          }
-          set({ requests: get().requests.filter((item) => item.id !== id) });
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      },
-      undefined,
-    ),
+    runAction(["entities"], async () => {
+      await backend.deleteRequest(id);
+      for (const tab of get().tabs.filter((item) => item.request.id === id)) {
+        get().closeTab(tab.id);
+      }
+      set({ requests: get().requests.filter((item) => item.id !== id) });
+    }),
 
   saveEnvironment: async (environment) => {
     try {
@@ -770,18 +791,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   deleteEnvironment: async (id) =>
-    runSingleFlight(
-      `deleteEnvironment:${id}`,
-      async () => {
-        try {
-          await backend.deleteEnvironment(id);
-          set({ environments: get().environments.filter((item) => item.id !== id) });
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      },
-      undefined,
-    ),
+    runAction(["entities"], async () => {
+      await backend.deleteEnvironment(id);
+      set({ environments: get().environments.filter((item) => item.id !== id) });
+    }),
 
   loadBackups: async () => {
     try {
@@ -791,65 +804,40 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
-  createBackup: async () => {
-    try {
+  createBackup: async () =>
+    runAction(["backups"], async () => {
       const backup = await backend.createBackup();
       toast.success(`备份完成：${backup.name}`);
       await get().loadBackups();
       return backup;
-    } catch (error) {
-      toast.error(errorMessage(error));
-      return null;
-    }
-  },
+    }),
 
   restoreBackup: async (name, acknowledgeLegacy = false) =>
-    runSingleFlight<RestoreBackupResult | null>(
-      `restoreBackup:${name}`,
+    runAction(
+      ["backups"],
       async () => {
-        try {
-          const result = await backend.restoreBackup(name, acknowledgeLegacy);
-          toast.success(
-            `已安排恢复备份 ${result.backup}，应用重启后生效。恢复前已自动保存当前数据库：${result.preRestoreBackup}`,
-            { duration: 8000 },
-          );
-          await get().loadBackups();
-          return result;
-        } catch (error) {
-          toast.error(errorMessage(error).replace(/^RESTORE_CONFIRM:\s*/, ""));
-          return null;
-        }
+        const result = await backend.restoreBackup(name, acknowledgeLegacy);
+        toast.success(
+          `已安排恢复备份 ${result.backup}，应用重启后生效。恢复前已自动保存当前数据库：${result.preRestoreBackup}`,
+          { duration: 8000 },
+        );
+        await get().loadBackups();
+        return result;
       },
-      null,
+      (error) => errorMessage(error).replace(/^RESTORE_CONFIRM:\s*/, ""),
     ),
 
   deleteBackup: async (name) =>
-    runSingleFlight(
-      `deleteBackup:${name}`,
-      async () => {
-        try {
-          await backend.deleteBackup(name);
-          toast.success("备份已删除");
-          await get().loadBackups();
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      },
-      undefined,
-    ),
+    runAction(["backups"], async () => {
+      await backend.deleteBackup(name);
+      toast.success("备份已删除");
+      await get().loadBackups();
+    }),
 
   resetData: async () =>
-    runSingleFlight(
-      "resetData",
-      async () => {
-        try {
-          await backend.resetData();
-        } catch (error) {
-          toast.error(errorMessage(error));
-        }
-      },
-      undefined,
-    ),
+    runAction(["entities", "history", "backups"], async () => {
+      await backend.resetData();
+    }),
 
   wsConnect: async (args) => {
     const id = uid("ws");

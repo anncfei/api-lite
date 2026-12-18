@@ -227,16 +227,17 @@ export function EnvironmentDialog() {
   const remove = async () => {
     const current = draftRef.current;
     if (!current?.id || busy) return;
+    const confirmed = await confirm({
+      title: "删除环境？",
+      message: `删除环境“${current.name}”？`,
+      confirmLabel: "删除",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     setBusy(true);
     try {
-      const confirmed = await confirm({
-        title: "删除环境？",
-        message: `删除环境“${current.name}”？`,
-        confirmLabel: "删除",
-        tone: "danger",
-      });
-      if (!confirmed) return;
-      await deleteEnvironment(current.id);
+      const outcome = await deleteEnvironment(current.id);
+      if (outcome.status !== "success") return;
       loadedIdRef.current = null;
       setDraftSafe(null);
       setSelectedId(null);
