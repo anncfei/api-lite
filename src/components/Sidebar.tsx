@@ -234,15 +234,15 @@ export function Sidebar() {
 
   const requestClearHistory = async () => {
     if (clearingHistory) return;
+    const confirmed = await confirm({
+      title: "清空历史记录？",
+      message: "将删除全部请求历史，且无法恢复。",
+      confirmLabel: "清空",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     setClearingHistory(true);
     try {
-      const confirmed = await confirm({
-        title: "清空历史记录？",
-        message: "将删除全部请求历史，且无法恢复。",
-        confirmLabel: "清空",
-        tone: "danger",
-      });
-      if (!confirmed) return;
       await clearHistory();
     } finally {
       setClearingHistory(false);
@@ -334,18 +334,16 @@ export function Sidebar() {
                   onDelete={() => {
                     void (async () => {
                       if (deletingKey !== null) return;
+                      const confirmed = await confirm({
+                        title: "删除集合？",
+                        message: `删除集合「${collection.name}」及其中的所有请求？`,
+                        confirmLabel: "删除",
+                        tone: "danger",
+                      });
+                      if (!confirmed) return;
                       setDeletingKey(`collection:${collection.id}`);
                       try {
-                        if (
-                          await confirm({
-                          title: "删除集合？",
-                          message: `删除集合「${collection.name}」及其中的所有请求？`,
-                          confirmLabel: "删除",
-                          tone: "danger",
-                          })
-                        ) {
-                          await deleteCollection(collection.id);
-                        }
+                        await deleteCollection(collection.id);
                       } finally {
                         setDeletingKey(null);
                       }
@@ -356,18 +354,16 @@ export function Sidebar() {
                     if (!id) return;
                     void (async () => {
                       if (deletingKey !== null) return;
+                      const confirmed = await confirm({
+                        title: "删除请求？",
+                        message: "删除这个请求？",
+                        confirmLabel: "删除",
+                        tone: "danger",
+                      });
+                      if (!confirmed) return;
                       setDeletingKey(`request:${id}`);
                       try {
-                        if (
-                          await confirm({
-                          title: "删除请求？",
-                          message: "删除这个请求？",
-                          confirmLabel: "删除",
-                          tone: "danger",
-                          })
-                        ) {
-                          await deleteRequest(id);
-                        }
+                        await deleteRequest(id);
                       } finally {
                         setDeletingKey(null);
                       }

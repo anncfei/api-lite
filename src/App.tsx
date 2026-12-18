@@ -14,6 +14,7 @@ import { WsPanel } from "./components/WsPanel";
 import { Modal } from "./components/Modal";
 import { LegacyHistoryDialog } from "./components/LegacyHistoryDialog";
 import { getDialogDepth } from "./lib/dialogStack";
+import { handleAppShortcut } from "./lib/shortcuts";
 
 export default function App() {
   const bootstrapped = useAppStore((state) => state.bootstrapped);
@@ -66,27 +67,15 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (getDialogDepth() > 0) return;
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
-      if (event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setCommandOpen(true);
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        void sendActive();
-      } else if (event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void saveActive();
-      } else if (event.key.toLowerCase() === "t") {
-        event.preventDefault();
-        newRequest();
-      } else if (event.key.toLowerCase() === "w") {
-        if (activeTabId) {
-          event.preventDefault();
-          closeTab(activeTabId);
-        }
-      }
+      handleAppShortcut(event, getDialogDepth() > 0, {
+        command: () => setCommandOpen(true),
+        send: () => void sendActive(),
+        save: () => void saveActive(),
+        newRequest: () => newRequest(),
+        closeTab: () => {
+          if (activeTabId) closeTab(activeTabId);
+        },
+      });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -28,7 +28,7 @@ export function CommandPalette() {
   };
 
   return (
-    <Modal align="top" size="md" hideHeader zLevel="palette" ariaLabel="命令面板" bodyClassName="overflow-hidden p-0" onClose={() => setOpen(false)}>
+    <Modal align="top" size="md" hideHeader ariaLabel="命令面板" bodyClassName="overflow-hidden p-0" onClose={() => setOpen(false)}>
       <Command label="命令面板" className="w-full overflow-hidden" loop>
         <div className="flex items-center gap-2 border-b border-[var(--border)] px-3.5">
           <Search size={14} className="shrink-0 text-[var(--text-faint)]" />

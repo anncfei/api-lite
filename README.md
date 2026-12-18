@@ -82,10 +82,10 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.2.8](https://github.com/anncfei/api-lite/releases/tag/v0.2.8)（`ApiLite_0.2.8_x64-setup.exe`，6.32 MiB）
+- 安装包：[GitHub Releases · v0.2.9](https://github.com/anncfei/api-lite/releases/tag/v0.2.9)（`ApiLite_0.2.9_x64-setup.exe`，6.32 MiB）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：`D451CCA8D3D49926C335F2D56C8D6DE5B52FF5D2EF3DE9B7F621E72CBA78F2EF`
-- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3/0.2.4 单元/E2E 回归与安装验收；0.2.5/0.2.6/0.2.7/0.2.8 单元/E2E 回归与安装验收（见验证文档）。
+- SHA-256：`3033551B5597C3F633F903B078402A0BAD81C6DE21680E96482A84401EB7F3E4`
+- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3/0.2.4 单元/E2E 回归与安装验收；0.2.5/0.2.6/0.2.7/0.2.8/0.2.9 单元/E2E 回归与安装验收（见验证文档）。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 - 0.2.2 重点：变量读写/删除按作用域持久化，历史默认脱敏并支持仅元数据，SQLite 访问异步化，错误路径单终态，预请求脚本可重建请求体，WebSocket 增加队列/消息上限；测试增至 65 个。
@@ -95,6 +95,7 @@ npm run build
 - 0.2.6 重点：secret 作用域优先级统一与短值/变体脱敏，scripts prelude 沙箱与 secret taint 加固，变量保存 revision/草稿合并，metadata 历史完全去 URL，恢复前自动一致快照与敏感备份后端确认，pending 历史写入阻断，HTTP 取消单终态，WebSocket 连接代次；测试增至 208 个（Rust 114、Web 82、E2E 12）。
 - 0.2.7 重点：修复历史清空尚未确认就生效，原生 confirm/alert 全部迁移到应用内确认/通知；统一所有弹窗的层级、焦点锁定与关闭语义、尺寸/页脚/视觉规范，嵌套确认仅关闭最上层并恢复触发焦点；测试增至 212 个（Rust 114、Web 84、E2E 14）。
 - 0.2.8 重点：确认框 300 ms 冷却与重复点击去重（重要备份二次确认防穿透），弹窗打开时禁用全局快捷键并禁止命令面板抢占栈顶，`Modal` 焦点恢复兜底，破坏性操作 in-flight 去重与 store 单飞；测试增至 224 个（Rust 114、Web 95、E2E 15）。
+- 0.2.9 重点：`dialogStack` 动态 z-index 与栈顶焦点恢复（嵌套确认回到父弹窗内触发按钮），弹窗入口互斥，弹窗内白名单快捷键仍阻止默认行为，单飞动作返回成功/失败/跳过且备份恢复/删除/重置全局互斥，UI 仅成功时清理本地状态；测试增至 241 个（Rust 114、Web 112、E2E 15）。
 
 ## 更新发布
 
@@ -124,14 +125,14 @@ npm run release
 ## 测试
 
 ```powershell
-npm run test:web       # 82 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示）
+npm run test:web       # 112 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键）
 npm run test:rust      # 114 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
 ```
 
-E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发、环境变量持久化与保存无冲突/校验、URL 与 metadata 历史脱敏、备份创建共 12 条链路。
+E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发、环境变量持久化与保存无冲突/校验、URL 与 metadata 历史脱敏、备份创建、弹窗快捷键守卫、嵌套弹窗层级/焦点恢复与历史清空确认共 15 条链路。
 
 ## 已知限制
 

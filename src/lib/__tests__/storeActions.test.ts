@@ -5,9 +5,12 @@ const mocks = vi.hoisted(() => ({
   saveGlobalVariables: vi.fn(),
   saveCollection: vi.fn(),
   saveEnvironment: vi.fn(),
+  deleteEnvironment: vi.fn(),
   listBackups: vi.fn(),
   createBackup: vi.fn(),
   restoreBackup: vi.fn(),
+  deleteBackup: vi.fn(),
+  resetData: vi.fn(),
   getSettings: vi.fn(),
   listEnvironments: vi.fn(),
   listCollections: vi.fn(),
@@ -34,7 +37,7 @@ vi.mock("../ipc", () => ({
     deleteRequest: vi.fn(),
     listEnvironments: mocks.listEnvironments,
     saveEnvironment: mocks.saveEnvironment,
-    deleteEnvironment: vi.fn(),
+    deleteEnvironment: mocks.deleteEnvironment,
     applyVariables: mocks.applyVariables,
     getSettings: mocks.getSettings,
     setSetting: mocks.setSetting,
@@ -46,10 +49,10 @@ vi.mock("../ipc", () => ({
     createSensitiveBackup: vi.fn(),
     listBackups: mocks.listBackups,
     restoreBackup: mocks.restoreBackup,
-    deleteBackup: vi.fn(),
+    deleteBackup: mocks.deleteBackup,
     legacyHistoryStatus: vi.fn(),
     resolveLegacyHistory: vi.fn(),
-    resetData: vi.fn(),
+    resetData: mocks.resetData,
     openFolder: vi.fn(),
     revealFile: vi.fn(),
     restart: vi.fn(),
@@ -399,19 +402,28 @@ describe("backup and save actions", () => {
 
   it("createBackup returns null on failure and returns the backup on success", async () => {
     mocks.createBackup.mockRejectedValueOnce(new Error("disk full"));
-    await expect(useAppStore.getState().createBackup()).resolves.toBeNull();
+    await expect(useAppStore.getState().createBackup()).resolves.toEqual({
+      status: "failed",
+      error: expect.any(Error),
+    });
     expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("disk full"));
 
     const backup = { name: "b1", path: "/b1.db", size: 10 };
     mocks.createBackup.mockResolvedValueOnce(backup);
-    await expect(useAppStore.getState().createBackup()).resolves.toEqual(backup);
+    await expect(useAppStore.getState().createBackup()).resolves.toEqual({
+      status: "success",
+      value: backup,
+    });
     expect(mocks.listBackups).toHaveBeenCalled();
   });
 
   it("restoreBackup shows the pre-restore snapshot and strips the confirmation prefix on errors", async () => {
     const result = { backup: "old.db", preRestoreBackup: "pre-restore-123.db" };
     mocks.restoreBackup.mockResolvedValueOnce(result);
-    await expect(useAppStore.getState().restoreBackup("old.db", true)).resolves.toEqual(result);
+    await expect(useAppStore.getState().restoreBackup("old.db", true)).resolves.toEqual({
+      status: "success",
+      value: result,
+    });
     expect(mocks.restoreBackup).toHaveBeenCalledWith("old.db", true);
     expect(toastMock.success).toHaveBeenCalledWith(
       expect.stringContaining("pre-restore-123.db"),
@@ -420,7 +432,10 @@ describe("backup and save actions", () => {
     expect(mocks.listBackups).toHaveBeenCalled();
 
     mocks.restoreBackup.mockRejectedValueOnce(new Error("RESTORE_CONFIRM: legacy rows need acknowledgement"));
-    await expect(useAppStore.getState().restoreBackup("old.db", false)).resolves.toBeNull();
+    await expect(useAppStore.getState().restoreBackup("old.db", false)).resolves.toEqual({
+      status: "failed",
+      error: expect.any(Error),
+    });
     expect(toastMock.error).toHaveBeenCalledWith("legacy rows need acknowledgement");
   });
 
@@ -451,10 +466,10 @@ describe("single-flight destructive actions and dialog guard", () => {
     });
     mocks.clearHistory.mockReturnValueOnce(gate);
     const first = useAppStore.getState().clearHistory();
-    await expect(useAppStore.getState().clearHistory()).resolves.toBeUndefined();
+    await expect(useAppStore.getState().clearHistory()).resolves.toEqual({ status: "skipped" });
     expect(mocks.clearHistory).toHaveBeenCalledTimes(1);
     release();
-    await first;
+    await expect(first).resolves.toEqual({ status: "success", value: undefined });
     await useAppStore.getState().clearHistory();
     expect(mocks.clearHistory).toHaveBeenCalledTimes(2);
   });
@@ -467,10 +482,12 @@ describe("single-flight destructive actions and dialog guard", () => {
     });
     mocks.restoreBackup.mockReturnValueOnce(gate);
     const first = useAppStore.getState().restoreBackup("dup.db", true);
-    await expect(useAppStore.getState().restoreBackup("dup.db", true)).resolves.toBeNull();
+    await expect(useAppStore.getState().restoreBackup("dup.db", true)).resolves.toEqual({
+      status: "skipped",
+    });
     expect(mocks.restoreBackup).toHaveBeenCalledTimes(1);
     release(result);
-    await expect(first).resolves.toEqual(result);
+    await expect(first).resolves.toEqual({ status: "success", value: result });
     expect(mocks.listBackups).toHaveBeenCalled();
   });
 
@@ -488,5 +505,83 @@ describe("single-flight destructive actions and dialog guard", () => {
     useAppStore.getState().setCommandOpen(true);
     expect(useAppStore.getState().commandOpen).toBe(true);
     useAppStore.getState().setCommandOpen(false);
+  });
+
+  it("blocks other modal entries while a layer is active, but allows closing and command-palette replacement", () => {
+    useAppStore.setState({
+      commandOpen: false,
+      settingsOpen: false,
+      envOpen: false,
+      importOpen: false,
+      codeOpen: false,
+      wsOpen: false,
+    });
+    const remove = pushDialogLayer(Symbol("test-dialog"));
+    try {
+      useAppStore.getState().setSettingsOpen(true);
+      useAppStore.getState().setEnvOpen(true);
+      useAppStore.getState().setImportOpen(true);
+      useAppStore.getState().setCodeOpen(true);
+      useAppStore.getState().setWsOpen(true);
+      const blocked = useAppStore.getState();
+      expect(blocked.settingsOpen).toBe(false);
+      expect(blocked.envOpen).toBe(false);
+      expect(blocked.importOpen).toBe(false);
+      expect(blocked.codeOpen).toBe(false);
+      expect(blocked.wsOpen).toBe(false);
+
+      useAppStore.setState({ commandOpen: true });
+      useAppStore.getState().setSettingsOpen(true);
+      expect(useAppStore.getState().commandOpen).toBe(false);
+      expect(useAppStore.getState().settingsOpen).toBe(true);
+      useAppStore.getState().setSettingsOpen(false);
+      expect(useAppStore.getState().settingsOpen).toBe(false);
+    } finally {
+      remove();
+    }
+  });
+
+  it("serializes all backup operations globally and blocks reset while they are pending", async () => {
+    mocks.listBackups.mockResolvedValue([]);
+    const result = { backup: "a.db", preRestoreBackup: "pre-restore-a.db" };
+    let release!: (value: typeof result) => void;
+    mocks.restoreBackup.mockReturnValueOnce(
+      new Promise<typeof result>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const first = useAppStore.getState().restoreBackup("a.db", true);
+    await expect(useAppStore.getState().restoreBackup("b.db", true)).resolves.toEqual({ status: "skipped" });
+    await expect(useAppStore.getState().deleteBackup("a.db")).resolves.toEqual({ status: "skipped" });
+    await expect(useAppStore.getState().resetData()).resolves.toEqual({ status: "skipped" });
+    expect(mocks.restoreBackup).toHaveBeenCalledTimes(1);
+    expect(mocks.deleteBackup).not.toHaveBeenCalled();
+    expect(mocks.resetData).not.toHaveBeenCalled();
+    release(result);
+    await expect(first).resolves.toEqual({ status: "success", value: result });
+    mocks.deleteBackup.mockResolvedValueOnce(undefined);
+    await expect(useAppStore.getState().deleteBackup("a.db")).resolves.toEqual({
+      status: "success",
+      value: undefined,
+    });
+  });
+
+  it("keeps destructive state intact when an action fails or is already pending", async () => {
+    const environment: Environment = { id: "e1", name: "Env", variables: [], revision: 1 };
+    seed({ environments: [environment] });
+    mocks.deleteEnvironment.mockRejectedValueOnce(new Error("db locked"));
+    await expect(useAppStore.getState().deleteEnvironment("e1")).resolves.toEqual({
+      status: "failed",
+      error: expect.any(Error),
+    });
+    expect(useAppStore.getState().environments).toEqual([environment]);
+    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("db locked"));
+
+    mocks.deleteEnvironment.mockResolvedValueOnce(undefined);
+    await expect(useAppStore.getState().deleteEnvironment("e1")).resolves.toEqual({
+      status: "success",
+      value: undefined,
+    });
+    expect(useAppStore.getState().environments).toEqual([]);
   });
 });

@@ -167,7 +167,6 @@ function ConfirmDialogHost({
       title={options.title}
       onClose={settleDismiss}
       size="sm"
-      zLevel="confirm"
       footer={
         request.kind === "confirm" ? (
           <>

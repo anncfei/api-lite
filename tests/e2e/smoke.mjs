@@ -231,6 +231,14 @@ try {
   if (await page.getByRole("dialog", { name: "命令面板" }).count()) {
     throw new Error("Global Ctrl+K opened the command palette behind a dialog");
   }
+  const tabsBeforeBlockedShortcut = await page.locator('button[title="关闭标签"]').count();
+  await page.keyboard.press("Control+t");
+  await page.waitForTimeout(120);
+  const tabsAfterBlockedShortcut = await page.locator('button[title="关闭标签"]').count();
+  if (tabsAfterBlockedShortcut !== tabsBeforeBlockedShortcut) {
+    throw new Error("Global Ctrl+T changed tabs behind a dialog");
+  }
+  if (!(await settingsAgain.isVisible())) throw new Error("Dialog shortcut guard closed the dialog");
   console.log("Dialog shortcut guard smoke: ok");
   // 重要备份二次确认不可被双击穿透：第一次确认后 300ms 内点击同一位置不能删除。
   const sensitiveBackup = await page.evaluate(async () => {
@@ -273,9 +281,21 @@ try {
   await backupRow.getByTitle("永久删除").click();
   const nestedConfirm = page.getByRole("dialog", { name: "删除备份？" });
   await nestedConfirm.waitFor({ state: "visible", timeout: 10000 });
+  const dialogZIndexes = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("[data-modal-backdrop]")).map((element) =>
+      Number(element.style.zIndex),
+    ),
+  );
+  if (dialogZIndexes.length < 2 || dialogZIndexes[dialogZIndexes.length - 1] <= dialogZIndexes[0]) {
+    throw new Error(`Nested dialog z-index is not stacked dynamically: ${dialogZIndexes.join(",")}`);
+  }
   await page.keyboard.press("Escape");
   await nestedConfirm.waitFor({ state: "hidden", timeout: 10000 });
   if (!(await settingsAgain.isVisible())) throw new Error("Escaping a confirm dialog closed the settings dialog behind it");
+  const nestedFocusRestored = await page.evaluate(
+    () => document.activeElement?.getAttribute("title") === "永久删除",
+  );
+  if (!nestedFocusRestored) throw new Error("Closing the nested dialog did not restore focus to its trigger");
   await page.keyboard.press("Escape");
   await settingsAgain.waitFor({ state: "hidden", timeout: 10000 });
   const settingsFocusRestored = await page.evaluate(() => document.activeElement?.getAttribute("title") === "设置");

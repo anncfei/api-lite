@@ -1,7 +1,30 @@
-# v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.2.9 / v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
+
+## v0.2.9
+
+日期：2026-12-18
+
+| 项目 | 结果 |
+| --- | --- |
+| 安装包 | `ApiLite_0.2.9_x64-setup.exe`（6,624,947 bytes，6.32 MiB） |
+| SHA-256 | `3033551B5597C3F633F903B078402A0BAD81C6DE21680E96482A84401EB7F3E4` |
+| 签名 | `ApiLite_0.2.9_x64-setup.exe.sig`（minisign，436 bytes） |
+| 自动化测试 | Rust 114/114、Web 112/112、E2E 15/15（总 241） |
+| 构建门禁 | `npm run verify` 通过；`cargo fmt --check` 通过；clippy（RUSTFLAGS=`-D warnings`）通过 |
+| 安装验收 | 在 v0.2.8 上 NSIS 静默安装 exit 0；`D:\softs\ApiLite\apilite.exe` ProductVersion/FileVersion=0.2.9，22,917,120 bytes；既有数据目录保留并完成 E2E 回归 |
+| 数据库 | `user_version=4`，无 schema 变更 |
+| 回滚方案 | 卸载 0.2.9 后重装 0.2.8；数据库保持 v4，无需迁移 |
+
+- 焦点恢复：嵌套确认取消/Escape 后焦点回到父弹窗内原触发按钮；触发元素不可见、禁用、已脱离 DOM 或为 `body` 时不聚焦，回退剩余栈顶弹窗的 `[data-autofocus]`/首个可聚焦控件/面板，再回退主区域。
+- 弹窗层级：`dialogStack` 动态 z-index 使栈顶始终最高（普通 50、命令面板 60、确认 70 作为基准，按实际栈序重算）；设置/环境/导入/旧历史/冲突/关闭未保存提示及 toast“查看”入口在有弹窗时拒绝抢占焦点；命令面板仅在无弹窗时打开。
+- 快捷键：`handleAppShortcut` 对 Ctrl+K/S/Enter/T/W 在弹窗内仍阻止默认行为但不执行应用动作；E2E 验证设置弹窗内 Ctrl+T 不改变标签页、Ctrl+K 不打开命令面板。
+- 单飞与结果：破坏性动作返回 `success`/`failed`/`skipped`；备份恢复/删除/重置使用全局互斥键，不同备份名也不会并发；UI 仅成功时清理草稿/选中，失败保留当前编辑内容。`EnvironmentDialog` 删除失败保留草稿的组件测试通过。
+- 组件与 store 测试：`Modal` 7 项（含嵌套焦点回父弹窗、不可恢复回退、动态 z-index 顺序）、`ConfirmProvider` 4 项、`EnvironmentDialog` 1 项；`singleFlight` 4 项、`shortcuts` 4 项、`dialogStack` 4 项、`storeActions` 17 项。
+- E2E（15 项）：新增弹窗内 Ctrl+T 守卫、嵌套确认 z-index 递增与焦点回到行内“永久删除”按钮断言；原有 12 项回归通过。
+- 已知：主 JS chunk 1,140.75 kB（gzip 373.53 kB），Vite >500 kB 提示保留为后续代码分割事项。
 
 ## v0.2.8
 
@@ -21,7 +44,7 @@
 - 弹窗与确认：确认框主操作 300 ms 冷却、忽略 `event.detail > 1`、按请求重建；重要备份二次确认双击不删除备份。`Modal` 挂载仅顶层自动聚焦，关闭时优先恢复同层弹窗焦点，否则恢复触发元素或回退 `main[data-app-main]`。
 - 全局快捷键：任一层弹窗打开时禁用 Ctrl+K 等全局快捷键，命令面板不能在更高层弹窗上打开；Escape/Tab/遮罩只作用于栈顶。
 - 单飞与禁用态：清空历史、删除集合/请求/环境、恢复/删除备份、清空本地数据、旧历史处置在确认后只执行一次；store 层 `clearHistory`/`restoreBackup` 单飞，失败恢复并提示。
-- 组件测试（jsdom）：`Modal` 4 项（Tab 陷阱、Escape/遮罩、`dismissible=false`、焦点恢复/回退、嵌套栈顶）与 `ConfirmProvider` 4 项（队列串行、冷却/双击、通知、卸载释放）；store 单飞/快捷键守卫 3 项。
+- 组件测试（jsdom）：`Modal` 5 项（Tab 陷阱、Escape/遮罩、`dismissible=false`、焦点恢复/回退、嵌套栈顶）与 `ConfirmProvider` 4 项（队列串行、冷却/双击、通知、卸载释放）；store 单飞/快捷键守卫 3 项。
 - E2E（15 项）：新增对话框快捷键守卫、二次确认防双击与嵌套确认焦点恢复；原有 12 项回归及历史清空确认通过。
 - 已知：主 JS chunk 1,139.42 kB（gzip 373.11 kB），Vite >500 kB 提示保留为后续代码分割事项。
 

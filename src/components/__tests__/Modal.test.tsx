@@ -198,4 +198,111 @@ describe("Modal", () => {
     });
     expect(onFirstClose).toHaveBeenCalledTimes(1);
   });
+
+  it("restores focus to the originating button inside the parent dialog after a nested confirm closes", async () => {
+    function Nested() {
+      const [top, setTop] = useState(false);
+      return (
+        <>
+          <Modal title="Parent" onClose={() => undefined}>
+            <button data-autofocus id="open-top" onClick={() => setTop(true)}>
+              Open confirm
+            </button>
+          </Modal>
+          {top ? (
+            <Modal title="Confirm" onClose={() => setTop(false)}>
+              <button data-autofocus id="confirm-cancel" onClick={() => setTop(false)}>
+                Cancel
+              </button>
+            </Modal>
+          ) : null}
+        </>
+      );
+    }
+    await render(<Nested />);
+    const trigger = document.getElementById("open-top")!;
+    expect(document.activeElement).toBe(trigger);
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+    expect(document.activeElement?.id).toBe("confirm-cancel");
+    await act(async () => {
+      document.getElementById("confirm-cancel")!.click();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  });
+
+  it("falls back to the remaining top dialog when the previous trigger becomes disabled or hidden", async () => {
+    function Nested() {
+      const [top, setTop] = useState(false);
+      const [disabled, setDisabled] = useState(false);
+      return (
+        <>
+          <Modal title="Parent" onClose={() => undefined}>
+            <button
+              data-autofocus
+              id="open-top"
+              disabled={disabled}
+              onClick={() => {
+                setDisabled(true);
+                setTop(true);
+              }}
+            >
+              Open confirm
+            </button>
+          </Modal>
+          {top ? (
+            <Modal title="Confirm" onClose={() => setTop(false)}>
+              <button data-autofocus id="confirm-cancel" onClick={() => setTop(false)}>
+                Cancel
+              </button>
+            </Modal>
+          ) : null}
+        </>
+      );
+    }
+    await render(<Nested />);
+    await act(async () => {
+      document.getElementById("open-top")!.click();
+      await Promise.resolve();
+    });
+    const parent = document.querySelectorAll<HTMLElement>('[role="dialog"]')[0];
+    await act(async () => {
+      document.getElementById("confirm-cancel")!.click();
+      await Promise.resolve();
+    });
+    expect(parent.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.id).not.toBe("open-top");
+  });
+
+  it("keeps z-index in stack order, including when a later dialog opens above an earlier one", async () => {
+    function Nested() {
+      const [top, setTop] = useState(true);
+      return (
+        <>
+          <Modal title="First" onClose={() => undefined}>
+            <button>First</button>
+          </Modal>
+          {top ? (
+            <Modal title="Top" onClose={() => setTop(false)}>
+              <button data-autofocus>Top</button>
+            </Modal>
+          ) : null}
+        </>
+      );
+    }
+    await render(<Nested />);
+    const backdrops = Array.from(document.querySelectorAll<HTMLElement>("[data-modal-backdrop]"));
+    expect(Number(backdrops[0].style.zIndex)).toBe(50);
+    expect(Number(backdrops[1].style.zIndex)).toBe(60);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    const remaining = document.querySelector<HTMLElement>("[data-modal-backdrop]");
+    expect(Number(remaining!.style.zIndex)).toBe(50);
+  });
 });
