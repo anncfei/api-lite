@@ -3,6 +3,24 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 执行契约 ADR 与 fixtures
+
+日期：2026-12-20（Asia/Shanghai）
+
+状态：**contract-only，未发版**。版本号仍为 0.2.10；不修改 Rust/生产运行代码、数据库 schema、发布配置，不构建或上传安装包。
+
+| 项目 | 结果 |
+| --- | --- |
+| 契约文档 | 新增 `docs/decisions/runner.md`（ADR-0005）；夹具说明 `tests/fixtures/runner/README.md` |
+| 契约数据 | 6 个 suite、18 个场景、12 个需求编号、41 项 future checks；均为 JSON 数据，未接入应用/CLI 执行链路 |
+| 数据自检 | 新增 `src/lib/__tests__/runnerContract.test.ts` 4 项：需求双向映射、脚本文本可解析、拒绝零副作用/摘要与 JUnit 派生一致、脱敏期望不含合成 sentinel |
+| 自动化测试 | Web 125/125（17 个测试文件）、Rust 114/114、E2E 16/16，共 255 项通过 |
+| 构建门禁 | `npm run verify` 通过（typecheck + Web + Rust + 生产构建）；`cargo fmt --check` 通过；clippy（`RUSTFLAGS=-D warnings`）通过 |
+| E2E | 已安装的 v0.2.10 上运行 `npm run test:e2e` 输出 `E2E_OK`（16 项既有回归）；未生成新的安装产物 |
+| 安全边界 | 夹具内只有明显合成的 sentinel 与占位主机；不含真实凭据、私有路径或可自动联网的脚本 |
+
+本切片只证明契约文本、夹具数据与现有 v0.2.10/测试门禁一致，**不证明** Runner、执行内核、报告生成器或 CLI 已实现，也不构成 v0.3.0 发布记录。
+
 ## v0.2.10
 
 日期：2026-12-19

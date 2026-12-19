@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+v0.3.0 首个实施切片：共享执行契约 ADR 与 contract-only golden fixtures。本切片不交付 Runner/CLI 用户功能，不改 Rust 源码、数据库 schema 或版本号，不发布安装包。
+
+- 新增 `docs/decisions/runner.md`：确定 GUI/CLI 共享执行内核的职责边界、确定性用例/断言 ID、变量作用域与失败回滚、迭代/`setNextRequest`/失败策略/单飞顺序模型、取消终态、JSON/JUnit 报告字段与摘要/截断/hash、稳定退出码 0–4、秘密脱敏/taint、资源硬上限，以及脚本/CLI 的安全默认值与后续切片映射。
+- 新增 `tests/fixtures/runner/`：6 个 suite、18 个场景、12 个需求编号、41 项 future checks；`README.md` 规定夹具 schema、逐层部分匹配与数组精确匹配语义，行为覆盖变量优先级、断言、失败/取消/重试/bail/迭代、报告写盘失败与合成 sentinel 脱敏，以及 `NO_CASES`、`PLAN_TOO_LARGE`、`UNSUPPORTED_CONCURRENCY`、`INVALID_PLAN` 四类配置拒绝。
+- 新增 `src/lib/__tests__/runnerContract.test.ts` 4 项契约数据自检：manifest/fixture 双向需求映射、脚本数据可解析、拒绝向量零副作用与运行时摘要/JUnit 派生一致性、REPORT-03 期望输出不含合成秘密。前端单测增至 125（17 个文件），总测试 255（Web 125 + Rust 114 + E2E 16）。
+
 ## [0.2.10] - 2026-12-19
 
 命令面板回归与弹窗首帧层级、焦点回退纠正：关闭 v0.2.9 复审留下的 1 个 P1、2 个 P3 与 2 个文档/测试命名项，不改变后端和数据库 schema。

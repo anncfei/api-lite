@@ -1,0 +1,202 @@
+{
+  "schemaVersion": "apilite.runner.fixture/v1",
+  "suite": "variables",
+  "scenarios": [
+    {
+      "id": "VAR-01",
+      "title": "作用域优先级、递归解析、脚本生效视图与未知占位符保留",
+      "requirements": [
+        "RUN-VARIABLES",
+        "RUN-KERNEL-PARITY",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-vars",
+        "environmentId": "env-prod",
+        "runtimeVariables": {
+          "who": "runtime"
+        }
+      },
+      "workspace": {
+        "globals": [
+          {
+            "key": "who",
+            "value": "global"
+          },
+          {
+            "key": "layer",
+            "value": "globals"
+          },
+          {
+            "key": "globalOnly",
+            "value": "g-value"
+          },
+          {
+            "key": "nested",
+            "value": "{{who}}/{{layer}}"
+          }
+        ],
+        "collections": [
+          {
+            "id": "col-vars",
+            "name": "Variables",
+            "variables": [
+              {
+                "key": "who",
+                "value": "collection"
+              },
+              {
+                "key": "layer",
+                "value": "collection"
+              },
+              {
+                "key": "collectionOnly",
+                "value": "c-value"
+              }
+            ],
+            "requests": [
+              {
+                "id": "req-vars",
+                "name": "Echo scopes",
+                "method": "GET",
+                "url": "http://runner.invalid/{{layer}}?who={{who}}&c={{collectionOnly}}&g={{globalOnly}}&nested={{nested}}",
+                "headers": [
+                  {
+                    "key": "X-Scope",
+                    "value": "{{who}}|{{layer}}"
+                  },
+                  {
+                    "key": "X-Unknown",
+                    "value": "{{missing}}"
+                  }
+                ],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"scope resolution is visible to scripts\", function () {\n  pm.expect(pm.variables.get(\"who\")).to.equal(\"runtime\");\n  pm.expect(pm.environment.get(\"layer\")).to.equal(\"environment\");\n  pm.expect(pm.environment.get(\"collectionOnly\")).to.equal(undefined);\n  pm.expect(pm.variables.get(\"collectionOnly\")).to.equal(\"c-value\");\n});"
+                }
+              }
+            ]
+          }
+        ],
+        "environments": [
+          {
+            "id": "env-prod",
+            "name": "Production",
+            "variables": [
+              {
+                "key": "who",
+                "value": "environment"
+              },
+              {
+                "key": "layer",
+                "value": "environment"
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-vars",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": "{\"scopes\":\"ok\"}"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 0,
+        "status": "passed",
+        "termination": {
+          "reason": "completed",
+          "message": null
+        },
+        "summary": {
+          "total": 1,
+          "passed": 1,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "attempts": 1,
+          "retries": 0,
+          "assertions": {
+            "total": 1,
+            "passed": 1,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-vars:r:req-vars:i:0:k:0",
+            "collectionId": "col-vars",
+            "requestId": "req-vars",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "scope resolution is visible to scripts",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 15,
+              "sha256": "83c05b4c7825e4899e651e68fb8850e4c1dffd76e4d17b39e27a2541d062deaf"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [],
+        "observedRequests": [
+          {
+            "requestId": "req-vars",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1,
+            "method": "GET",
+            "url": "http://runner.invalid/environment?who=runtime&c=c-value&g=g-value&nested=runtime/environment",
+            "headers": {
+              "X-Scope": "runtime|environment",
+              "X-Unknown": "{{missing}}"
+            }
+          }
+        ],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "exitCode": 0,
+          "status": "passed",
+          "testcaseNames": [
+            "req-vars#0.0"
+          ]
+        }
+      }
+    }
+  ]
+}
