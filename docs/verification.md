@@ -9,16 +9,17 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 安装包 | `ApiLite_0.2.10_x64-setup.exe`（6,625,280 bytes，6.32 MiB） |
-| SHA-256 | `86FE935B00A0E6113048EABF14AC80947ECB0A2B269D7936489817A074937013` |
+| 安装包 | `ApiLite_0.2.10_x64-setup.exe`（6,626,678 bytes，6.32 MiB） |
+| SHA-256 | `30125C6979818E497ED04472EDD8460E250F93199CAC508C564D6AB5AB85CF97` |
 | 签名 | `ApiLite_0.2.10_x64-setup.exe.sig`（minisign，440 bytes） |
 | 自动化测试 | Rust 114/114、Web 121/121（16 个测试文件）、E2E 16/16（总 251） |
 | 构建门禁 | `npm run verify` 通过（typecheck + Web + Rust + 生产构建）；`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过 |
-| 安装验收 | 在 v0.2.9 上 NSIS 静默安装 exit 0；已安装应用 ProductVersion/FileVersion=0.2.10，22,916,096 bytes；安装后既有数据库大小与修改时间保持不变并完成 E2E 回归 |
+| 安装验收 | 在 v0.2.9 上 NSIS 静默安装 exit 0；合并后在现有安装上再次静默安装最终产物 exit 0；已安装应用 ProductVersion/FileVersion=0.2.10，22,916,096 bytes；安装后既有数据库大小与修改时间保持不变，最终产物 E2E 16/16 |
 | 数据库 | 无 schema/Rust 数据层变更（`user_version` 保持 4） |
 | 回滚方案 | 卸载 0.2.10 后重装 0.2.9；数据库保持 v4，无需迁移 |
 
 - 复现：在已安装的 v0.2.9 上运行新增的命令面板 E2E，Ctrl+K 选择“打开设置”后目标对话框 3 秒内不可见并失败；新构建的 v0.2.10 上同一路径通过。
+- 产物：第一次构建用于合并前源码验证（6,625,280 bytes，SHA-256 `86FE935B00A0E6113048EABF14AC80947ECB0A2B269D7936489817A074937013`）；打 tag 后在 `945096f` 上重新运行 `npm run release` 得到最终上传产物 6,626,678 bytes / `30125C69…CF97`，并重新执行安装与全部 E2E；README 与本表记录最终产物哈希。
 - 命令面板：`CommandPalette.run()` 先执行动作、在 `finally` 中关闭面板；E2E 依次通过 Ctrl+K 打开“设置”“环境变量”“导入”，断言目标对话框可见、初始焦点位于目标弹窗内、面板隐藏，Escape 只关闭目标弹窗；原有弹窗快捷键守卫、z-index 与焦点恢复回归通过。
 - 弹窗层级与焦点：`getNextDialogZIndex()` 由当前栈深计算首帧 z-index；`focusTarget()` 仅在 `[data-autofocus]` 仍可恢复焦点时优先，否则回退首个有效可聚焦控件，再回退面板。`Modal` 新增首帧 z、禁用 autofocus 回退、父弹窗 autofocus 失效后的回退三个用例；`dialogStack`、`storeActions` 与新增 `CommandPalette` 组件测试全部通过。
 - 文档：`docs/decisions/dialogs.md` 纠正按弹窗类型设定 z 基准与“全部入口均守卫”的表述；store 单飞测试名改为 skipped 语义。
