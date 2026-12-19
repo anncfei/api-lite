@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import {
   getDialogDepth,
   getDialogZIndex,
+  getNextDialogZIndex,
   getTopDialogPanel,
   isTopDialogLayer,
   pushDialogLayer,
@@ -62,16 +63,14 @@ function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
   return true;
 }
 
+function focusTarget(panel: HTMLElement): HTMLElement {
+  const preferred = Array.from(panel.querySelectorAll<HTMLElement>("[data-autofocus]")).find(canRestoreFocus);
+  return preferred ?? focusableElements(panel)[0] ?? panel;
+}
+
 function focusPanel(panel: HTMLElement | null): boolean {
   if (!panel) return false;
-  const preferred = panel.querySelector<HTMLElement>("[data-autofocus]");
-  const focusables = focusableElements(panel);
-  const target = preferred ?? focusables[0] ?? panel;
-  if (!canRestoreFocus(target) && target !== panel) {
-    panel.focus({ preventScroll: true });
-    return true;
-  }
-  target.focus({ preventScroll: true });
+  focusTarget(panel).focus({ preventScroll: true });
   return true;
 }
 
@@ -90,14 +89,14 @@ export function Modal({
 }: ModalProps) {
   const titleId = useId();
   const tokenRef = useRef<symbol>(Symbol("modal"));
-  const [zIndex, setZIndex] = useState(50);
+  const [zIndex, setZIndex] = useState(getNextDialogZIndex);
   const onCloseRef = useRef(onClose);
   const dismissibleRef = useRef(dismissible);
   const panelRef = useRef<HTMLDivElement>(null);
   onCloseRef.current = onClose;
   dismissibleRef.current = dismissible;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const token = tokenRef.current;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
@@ -106,9 +105,7 @@ export function Modal({
     const unsubscribe = subscribeDialogLayers(syncZIndex);
     syncZIndex();
     if (isTopDialogLayer(token) && panel && !panel.contains(document.activeElement)) {
-      const preferred = panel.querySelector<HTMLElement>("[data-autofocus]");
-      const focusables = focusableElements(panel);
-      (preferred ?? focusables[0] ?? panel).focus({ preventScroll: true });
+      focusTarget(panel).focus({ preventScroll: true });
     }
 
     const onKey = (event: KeyboardEvent) => {

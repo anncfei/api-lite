@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useState, type ReactNode } from "react";
+import { act, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Modal } from "../Modal";
@@ -304,5 +304,97 @@ describe("Modal", () => {
     });
     const remaining = document.querySelector<HTMLElement>("[data-modal-backdrop]");
     expect(Number(remaining!.style.zIndex)).toBe(50);
+  });
+
+  it("starts a later dialog at its stack z-index before effects settle", async () => {
+    const seen: Array<string | undefined> = [];
+    function ZProbe() {
+      const ref = useRef<HTMLButtonElement>(null);
+      useLayoutEffect(() => {
+        seen.push(ref.current?.closest<HTMLElement>("[data-modal-backdrop]")?.style.zIndex);
+      }, []);
+      return <button ref={ref}>Probe</button>;
+    }
+    function Nested() {
+      const [top, setTop] = useState(false);
+      return (
+        <>
+          <Modal title="First" onClose={() => undefined}>
+            <button data-autofocus id="open-top" onClick={() => setTop(true)}>
+              Open
+            </button>
+          </Modal>
+          {top ? (
+            <Modal title="Top" onClose={() => undefined}>
+              <ZProbe />
+            </Modal>
+          ) : null}
+        </>
+      );
+    }
+    await render(<Nested />);
+    await act(async () => {
+      document.getElementById("open-top")!.click();
+      await Promise.resolve();
+    });
+    expect(seen[0]).toBe("60");
+    const backdrops = Array.from(document.querySelectorAll<HTMLElement>("[data-modal-backdrop]"));
+    expect(backdrops.map((backdrop) => Number(backdrop.style.zIndex))).toEqual([50, 60]);
+  });
+
+  it("falls back to the first enabled control when the preferred autofocus target is disabled", async () => {
+    await render(
+      <Modal title="Dialog">
+        <button data-autofocus disabled>
+          Unavailable
+        </button>
+        <button id="usable">Usable</button>
+      </Modal>,
+    );
+    expect(document.activeElement?.id).toBe("usable");
+  });
+
+  it("falls back to the remaining dialog's enabled control when its autofocus target becomes unavailable", async () => {
+    function Nested() {
+      const [top, setTop] = useState(false);
+      const [disabled, setDisabled] = useState(false);
+      return (
+        <>
+          <Modal title="Parent" onClose={() => undefined} dismissible={false}>
+            <button
+              data-autofocus
+              id="parent-open"
+              disabled={disabled}
+              onClick={() => {
+                setDisabled(true);
+                setTop(true);
+              }}
+            >
+              Open
+            </button>
+            <button id="parent-fallback">Fallback</button>
+          </Modal>
+          {top ? (
+            <Modal title="Child" onClose={() => undefined} dismissible={false}>
+              <button data-autofocus id="child-close" onClick={() => setTop(false)}>
+                Close
+              </button>
+            </Modal>
+          ) : null}
+        </>
+      );
+    }
+    await render(<Nested />);
+    expect(document.activeElement?.id).toBe("parent-open");
+    await act(async () => {
+      document.getElementById("parent-open")!.click();
+      await Promise.resolve();
+    });
+    expect(document.activeElement?.id).toBe("child-close");
+    await act(async () => {
+      document.getElementById("child-close")!.click();
+      await Promise.resolve();
+    });
+    expect(document.activeElement?.id).toBe("parent-fallback");
   });
 });

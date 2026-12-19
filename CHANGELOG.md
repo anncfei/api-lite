@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.10] - 2026-12-19
+
+命令面板回归与弹窗首帧层级、焦点回退纠正：关闭 v0.2.9 复审留下的 1 个 P1、2 个 P3 与 2 个文档/测试命名项，不改变后端和数据库 schema。
+
+- 命令面板：`CommandPalette.run()` 改为先执行动作、在 `finally` 中关闭面板；打开设置/管理环境变量/导入 cURL·HAR·Postman 时 `commandOpen` 仍为 true，store 原子关闭面板并打开目标弹窗，不再被弹窗栈守卫静默丢弃。新建请求、打开请求与主题切换行为不变。
+- 弹窗首帧层级：`dialogStack` 导出 `getNextDialogZIndex()`（`50 + 10 × 当前层数`），`Modal` 以懒初始化 `useState(getNextDialogZIndex)` 取得首帧 z-index，后续层级变化仍由订阅同步。
+- 焦点回退：`Modal` 统一 `focusTarget()`，只在仍可恢复焦点的 `[data-autofocus]` 中选首选目标（排除禁用、`aria-disabled`、隐藏、`inert`、不可见或已脱离 DOM），否则回退到首个有效可聚焦控件，最后回退面板；打开自动聚焦与嵌套关闭恢复共用。
+- 文档与测试：`docs/decisions/dialogs.md` 纠正“按类型固定 z 基准”与“全部入口均守卫”的夸大表述；store 单飞测试名明确 skipped 语义。
+- 测试增至 251：Rust 114 + Web 121 + E2E 16；新增 CommandPalette 组件测试 5 项、Modal 首帧 z/禁用回退/父弹窗回退 3 项、store 真实顺序回归 1 项；E2E 增加 Ctrl+K 打开设置/环境/导入三条弹窗命令断言。
+
 ## [0.2.9] - 2026-12-18
 
 弹窗栈、破坏性操作结果语义与快捷键守卫补丁：关闭 v0.2.8 复审留下的 2 个 P2 与全部 P3，不改变后端和数据库 schema。

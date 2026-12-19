@@ -303,6 +303,27 @@ try {
   console.log("Dialog stack, double-click guard, and focus smoke: ok");
   console.log("Backup creation smoke: ok");
 
+  // 命令面板通过键盘选择时，替换弹窗必须真正打开目标并把初始焦点放进目标弹窗。
+  const paletteCommands = [
+    { label: "打开设置", dialog: "设置" },
+    { label: "管理环境变量", dialog: "环境变量" },
+    { label: "导入 cURL / HAR / Postman", dialog: "导入" },
+  ];
+  for (const { label, dialog } of paletteCommands) {
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "命令面板" });
+    await palette.waitFor({ state: "visible", timeout: 5000 });
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    const targetDialog = page.getByRole("dialog", { name: dialog, exact: true });
+    await targetDialog.waitFor({ state: "visible", timeout: 3000 });
+    await palette.waitFor({ state: "hidden", timeout: 3000 });
+    const focusInside = await targetDialog.evaluate((element) => element.contains(document.activeElement));
+    if (!focusInside) throw new Error(`Command palette entry "${label}" did not focus the "${dialog}" dialog`);
+    await page.keyboard.press("Escape");
+    await targetDialog.waitFor({ state: "hidden", timeout: 5000 });
+  }
+  console.log("Command palette commands smoke: ok");
+
   await newRequest(`http://127.0.0.1:${httpPort}/sse`);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await page.waitForFunction((needle) => document.body.innerText.includes(needle), `"n":5`, { timeout: 15000 });

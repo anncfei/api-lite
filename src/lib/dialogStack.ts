@@ -63,6 +63,10 @@ export function getDialogZIndex(token: symbol): number | null {
   return index < 0 ? null : Z_INDEX_BASE + index * Z_INDEX_STEP;
 }
 
+export function getNextDialogZIndex(): number {
+  return Z_INDEX_BASE + dialogLayers.length * Z_INDEX_STEP;
+}
+
 export function getTopDialogPanel(): HTMLElement | null {
   return dialogLayers[dialogLayers.length - 1]?.panel ?? null;
 }
