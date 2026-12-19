@@ -1,0 +1,261 @@
+# ADR-0005：Runner 执行契约、报告与退出码
+
+- 状态：已接受（v0.3.0 首个切片；**仅契约与夹具，不交付执行功能**）
+- 日期：2026-12-20
+- 关联：`docs/roadmap.md` §4.2、§5；`docs/decisions/variables.md`、`docs/decisions/history.md`
+
+## 背景
+
+ApiLite v0.2.10 的调试发送由前端构造参数、Rust 发请求并执行 QuickJS 脚本。v0.3.0 要让同一集合在 GUI Runner 与 CLI 得到一致结果，并在断网或 CI 中给出可机器判定的报告与退出码。如果 GUI 和 CLI 各自实现变量、断言、重试、取消和退出码，结果会漂移；如果报告把响应、错误文本或脚本写入原样落盘，又会扩大凭据泄露面。
+
+本 ADR 先固化共享内核的边界和可观察语义。实现按后续切片交付；在实现完成前，本文和 `tests/fixtures/runner/` 只描述目标契约，**不代表 Runner/CLI 已可用**。
+
+## 1. 范围与术语
+
+- **MUST / MUST NOT**：验收和契约测试必须断言的规则。
+- **RunPlan**：一次运行的规范化输入：集合、可选环境、选择范围、迭代、失败策略、重试、间隔、超时、报告捕获和持久化开关；不含秘密值。
+- **WorkspaceSnapshot**：运行开始时的不可变集合/环境/全局变量快照，加上本次显式的运行时变量覆盖。
+- **运行作用域（run scope）**：本次 run 的内存变量状态，从快照初始化，跨用例、跨迭代保留；默认在 run 结束时整体丢弃。
+- **用例（case）**：某请求在某个迭代中的一次出现（visit）。一次出现可包含多次尝试（attempt）。
+- **适配器**：GUI 的 Tauri 命令层与 CLI。适配器只做参数/文件解析、调用内核、格式化输出和映射退出码，不得另写变量、断言、重试或退出码语义。
+
+不在 v1：并发大于 1、HTML 报告、CSV 数据驱动、远程脚本/插件、OAuth2/mTLS、跨平台。`pm.sendRequest` 继续明确拒绝，不是本次新增能力。
+
+## 2. 共享执行内核边界
+
+1. 核心语义由链接进 `apilite_lib` 的 Rust 内核提供，CLI 不启动 WebView、不依赖 Node，也不通过 shell 调 GUI。逻辑模块在后续实现切片落地；实现路径可变，本文语义不变。
+2. 内核负责：计划校验与规范化；变量合并、模板解析、动态变量、auth/body/请求构造；脚本沙箱和断言捕获；游标/迭代/重试/bail/取消/截止时间；响应计量与脱敏；生成统一结果模型和 JSON/JUnit 字节。
+3. 内核通过可注入的**传输接口**发真实请求（reqwest 适配器或确定性 mock）、可注入的时钟和取消令牌工作；脚本只在 QuickJS 沙箱运行，不能访问文件系统、网络、进程或模块加载。
+4. 真实传输之外的测试 MUST 能用 mock 传输、假时钟和/或明确事件驱动完成，不访问真实网络。夹具中的 `runner.invalid` 主机只是语义占位，不会被解析或访问。
+5. GUI 现有单次调试发送和 Runner 最终 MUST 复用同一变量解析、请求构造、脚本/断言、结果与脱敏规则。迁移完成前不得声称 GUI/CLI 一致；本切片不修改现有发送实现。
+
+### 2.1 变量与请求构造
+
+- 作用域优先级保持 `runtime > environment > collection > globals`；同名变量逐作用域覆盖，`secret` 标记与生效 owner 跟随取值来源，沿用 ADR-0001 及 v0.2.5/v0.2.6 修订。
+- 模板解析保持 `{{\s*name\s*}}`、递归最多 10 层、未知占位符保留原样、空/未定义按现有规则处理；动态变量沿用现有集合。`pm.variables` 是 runtime 作用域视图，`pm.environment` / `pm.collectionVariables` / `pm.globals` 是各自作用域；`unset` 产生本次请求 delta 的 tombstone，后续 `get` 不回退到快照值。
+- 脚本各作用域的写入先进入**当次尝试的 delta**；只有最终尝试正常完成（`passed` 或 `failed`，即 HTTP 完成且测试脚本正常返回）才把 delta 合并进运行作用域。`error`、取消、超时、被重试取代的中间尝试都不提交任何脚本写入或控制流。
+- 脚本顶层抛错/超时/取消时，该次脚本调用的变量写入、断言之外的控制效果（`setNextRequest`）全部丢弃；抛出前已经由 `pm.test` 记录的结果仍保留为事实，但用例不会因此变成通过。
+- 预请求脚本成功后的变更只对该次尝试可见（同尝试的测试脚本可见）；尝试间互相隔离。重试从该用例开始前的运行作用域重新克隆，不继承被丢弃尝试的变量、Cookie 变更之外的控制状态或跳转。
+- 请求模板在请求发送时解析；预请求脚本对 `pm.request` 的修改并入本次尝试请求，不反向修改快照。变量/请求构造的 golden 结果以实际交给传输层的请求为准。
+- Runner/CLI 默认**不改**数据库中的环境、集合或全局变量，也不写现有交互式 `history` 表。`persistScriptWrites` 默认 `false`；只有适配器显式开启后才按第 7 节持久化环境/集合/全局的成功 delta，`pm.variables` 永不持久化。
+
+## 3. 计划规范化、顺序与硬上限
+
+### 3.1 RunPlan
+
+| 字段 | 默认 | 规则 |
+| --- | --- | --- |
+| `collectionId` | 必填 | 必须存在于 WorkspaceSnapshot；否则配置错误 |
+| `environmentId` | `null` | 存在则取运行开始时快照；不存在/为 null 时不启用环境 |
+| `selection` | `{mode:"all",requestIds:[]}` | `mode` 只允许 `all` / `ids`。`ids` 去重后按集合顺序过滤；未知 ID、空选择都拒绝 |
+| `iterations` | `1` | 整数 `1..10000` |
+| `failurePolicy` | `continue` | `continue` / `bail`；`bail` 在用例最终 `failed` 或 `error` 后停止调度后续用例 |
+| `maxAttempts` | `1` | 整数 `1..5`；对每个已开始用例最多尝试次数（含首次） |
+| `delayMs` | `0` | 整数 `0..60000`；仅相邻两个已执行用例之间等待，首次前、末次后、重试之间不等待 |
+| `concurrency` | `1` | v1 只接受 1；其他值拒绝（为将来保留字段，不做静默串行化） |
+| `runTimeoutMs` | `1800000` | 整数 `1..1800000`，本次运行执行阶段的总墙钟预算（含重试和 delay，不含报告序列化/写入） |
+| `capture` | `none` | `none` / `failures` / `all`；仅控制响应正文预览，不改变请求、断言或 hash |
+| `previewBytes` | `2048` | 整数 `0..4096`；捕获预览的 UTF-8 字节上限 |
+| `persistScriptWrites` | `false` | 布尔；显式允许才持久化脚本对 environment/collectionVariables/globals 的写入 |
+| `runtimeVariables` | `{}` | 仅本地/显式输入，作为本次运行的初始 runtime 覆盖；值可为 secret，**不得进入报告** |
+
+配置错误 MUST 在执行任何用例前以退出码 2 拒绝，不产生已提交报告。未知字段、重复请求 ID、损坏的文档/快照、无效选择/数值、`concurrency != 1` 都归此类。稳定的配置拒绝 `errorCode`：字段/数值、未知 ID、类型等一般校验为 `INVALID_PLAN`；选择解析后没有可执行用例为 `NO_CASES`；静态计划用例数 `resolvedRequests.length × iterations > 10000` 为 `PLAN_TOO_LARGE`；`concurrency != 1` 为 `UNSUPPORTED_CONCURRENCY`；快照自身损坏/重复 ID 为 `INVALID_WORKSPACE`。校验先于任何请求/脚本/报告；拒绝时适配器只在内存结果或 stderr 暴露 `errorCode`，不写入报告文件。
+
+### 3.2 顺序
+
+- 迭代是外层循环 `iteration = 0..iterations-1`；每轮内按解析后的请求顺序执行。请求顺序与集合在 GUI 中的持久化顺序一致，选择只做筛选，不重排。文件夹按持久化遍历顺序展开（实现以同一 resolver 供 GUI/CLI 使用）。
+- 正常流转：当前请求结束后游标 `+1`；到达表尾则进入下一迭代并从第一个请求开始；最后一轮表尾正常结束，`termination.reason="completed"`。
+- 默认 `failurePolicy=continue` 不因断言失败、连接失败或脚本错误中止后续用例；`bail` 只由最终用例结果 `failed`/`error` 触发，重试尚未耗尽不触发。
+
+### 3.3 硬上限（不可通过配置放宽）
+
+| 项 | 上限/行为 |
+| --- | --- |
+| 已执行用例 | `MAX_EXECUTED_CASES=10000`；由于跳转/循环将开始第 10001 个时不再执行，`termination.reason="case_limit"`，`status="failed"`，退出码 1；剩余计划项 `skipped`（reason `case_limit`） |
+| 每用例尝试 | 最多 5；总尝试数受用例数和墙钟截止约束 |
+| 运行墙钟 | `runTimeoutMs` 不超过 30 分钟；到截止时间则中断在途尝试/等待。在途用例 `error`、`error.code="run_time_limit"`；其余 `skipped` reason `run_time_limit`；`termination.reason="time_limit"`，`status="failed"`，退出码 1（不是用户取消 3） |
+| 脚本 | 沿用 QuickJS：每次脚本调用 1500 ms、64 MiB 内存、1 MiB 栈；日志最多 200 条；无文件/网络/进程/require。Runner 不把脚本日志写入报告 |
+| 断言 | 每用例最多记录 1000 个 `pm.test` 结果；超出即该尝试 `error`、`error.code="assertion_limit_exceeded"`，不得以通过收尾 |
+| HTTP 响应 | 沿用 v0.2.10：完整响应硬上限 300 MiB，超限/读失败是 `error`；脚本可见预览沿用 10 MiB 显示上限。响应完成前失败不算 HTTP 结果 |
+| 报告 | `MAX_REPORT_BYTES=16 MiB`；完整序列化超过上限则报告写入失败、退出码 4，不产出截断的半份 JSON/JUnit |
+| 诊断文本 | 单条名称/错误/警告脱敏后按 UTF-8 边界截到 1024 字节；响应预览按 `previewBytes` 截断 |
+| Runner 历史 | 不写交互式 history；GUI 若显示最近运行，只保留最近 50 条非敏感摘要（runId/时间/状态/计数/退出码），不保留响应预览或错误正文；CLI 不写运行历史 |
+
+复用动态变量/随机值的用例不能把随机输出本身当 golden；夹具只固定确定性语义。
+
+## 4. 单用例执行、重试与解除歧义
+
+### 4.1 尝试阶段
+
+1. 以规范化 case ID 物化用例；只有实际开始的尝试才消耗尝试次数和耗时。
+2. 如果开启脚本（`scripts.enabled && phase.trim() != ""`），先运行预请求脚本。`pm.test` 在脚本内同步捕获异常并继续脚本；断言失败不阻止请求发送。预请求脚本顶层异常/超时/取消使尝试 `error`，不发送 HTTP。
+3. 用尝试作用域构造请求并经传输发送。HTTP 4xx/5xx 本身**不**使用例失败；只有传输异常/超时/响应上限、脚本错误或断言失败决定结果。
+4. 响应完整接收后运行测试脚本（若启用）；脚本内可使用预请求成功后的变量和请求状态。顶层异常/超时/取消使尝试 `error`，即使之前已有断言通过；该测试脚本的 delta 与跳转丢弃。
+5. HTTP 完成且测试脚本正常返回时：任一已记录断言 `failed` → 用例 `failed`（reason `assertion_failed`，error=null）；否则 `passed`。未启用脚本或没有断言而 HTTP 完成 → `passed`。
+6. 状态优先级 `cancelled > error > failed > passed`。取消中的用例不写成功历史/报告成功结果；已记录断言可保留但状态为 `cancelled`。
+
+### 4.2 重试
+
+- 最终尝试前，若尝试结果为 `failed` 或 `error`（非取消、非截止终止）且已用尝试数 `< maxAttempts`，立即重试；无隐式退避。取消不重试。
+- 每次尝试重新从用例前的运行作用域开始；中间尝试的断言/错误不进入报告的 `assertions`/`error`，只体现为 `attempts` 与 `retries=attempts-1`（跳过用例两者为 0）。最终尝试的断言才汇总进 `summary.assertions`。
+- 只有最终尝试为正常完成的 `passed`/`failed` 才提交其变量 delta 与有效跳转；`error`/`cancelled` 不提交。最终 `failed` 也提交（测试脚本是正常返回的）；若测试脚本抛错则为 `error`，不提交任何尝试写入。
+- `bail` 只在最终尝试结束后判定；中间失败但重试成功不触发 bail。`delayMs` 不插在重试之间。
+
+### 4.3 稳定 ID
+
+- `%enc(x)`：UTF-8 字节做 RFC 3986 百分号编码，仅保留 `A-Z a-z 0-9 - . _ ~`，其余字节写作 `%XX`（大写十六进制）。
+- **用例 ID**：`c:%enc(collectionId):r:%enc(requestId):i:<iteration>:k:<occurrence>`。`iteration`、`occurrence` 均从 0 开始；`occurrence` 是同一 `(requestId, iteration)` 已物化条目（含 skipped）的序号。普通每迭代一次的用例恒为 `k:0`；循环回到同请求时自增，绝不使用可变显示名或 URL 生成身份。
+- **断言 ID**：`<phase>:a:<index>`，`phase` 为 `pre` 或 `test`，`index` 是该次脚本调用内 `pm.test` 的 0 基调用序号。重名断言仍是不同 ID；断言显示名可被脱敏/截断，绝不参与身份。脚本抛错不是合成断言，不占 `a:<index>`。
+- 请求 ID 必须在集合内持久且唯一；外部文件导入若缺 ID，由加载器在快照内确定并保持不变，不能在每次运行时重新随机。显示名可变，仅用于脚本按名称查找的回退。
+
+### 4.4 `setNextRequest`
+
+- v1 提供 `pm.execution.setNextRequest(value)`；同时提供旧入口 `postman.setNextRequest(value)` 作为同语义别名，整个 0.3.x 兼容，每次运行首次使用产生去重 warning `legacy_postman_api`。不借此声称支持其他旧 `postman.*` API。旧别名最早也只能在 0.4.0 后移除，且须另行记录迁移。
+- 可在预请求或测试脚本调用；只对最终正常完成的尝试生效。同一尝试内多次调用**最后一次成功调用覆盖之前的值**；预请求设置后测试脚本未设置则保留。`error`/超时/取消丢弃本尝试全部调用，包括预请求里的调用。
+- `value` 必须为非空字符串或 `null`；其他类型立即抛脚本错误（成为 `script_error`）。字符串先在本次运行解析出的请求集合中按**持久 requestId 精确匹配**；没有 ID 命中才按请求显示名精确匹配。ID 命中优先于另一个请求恰巧同名。
+- 名称无匹配 → 尝试 `error`、`error.code="next_request_not_found"`；名称命中多个 → `error.code="next_request_ambiguous"`，不得取第一个。两者均不提交跳转、不提交脚本写入，沿用失败策略（默认游标仍是当前+1）。
+- 命中某请求：下一次执行同一迭代内该请求（允许向前/向后，因而可循环）；不推进迭代。游标自然走完表尾且无跳转才进入下一迭代。向后循环回到已执行请求会生成新 `k` 的用例 ID。
+- `null`：当前用例正常完成后**有意提前结束整个 run**（跨全部剩余迭代），`termination.reason="next_request_stop"`；若已执行用例无 failed/error 则 `status="passed"`、退出码 0。剩余未执行位置不物化为 skipped，也不执行脚本/HTTP。若当前用例断言失败且策略 `continue`，仍提前停止但 `status="failed"`、退出码 1；`bail` 在停止前仍优先触发，此时 pending 项按 `bail` 计 skipped。
+- 循环由 `MAX_EXECUTED_CASES` 与墙钟硬约束；`null` 是正常退出循环的推荐方式，不是资源上限。
+
+### 4.5 终止时的 skipped
+
+用例物化顺序即报告 `cases` 顺序：已执行用例按发生顺序；因 `bail`、外部取消、`time_limit`、`case_limit`、显式持久化失败在终止点剩余的计划位置随后按迭代/请求顺序补为 `skipped`。对当前迭代从当前游标之后的默认位置起到表尾，再对以后每个迭代从第 0 个请求起，各物化一条；跳转略过的位置不补录，已执行的额外循环访问不重复补录。`skipped` 的 `reason` 分别为 `bail` / `run_cancelled` / `run_time_limit` / `case_limit` / `persistence_failed`，`attempts=0`、`retries=0`、`assertions=[]`、`response=null`。`next_request_stop` 不补 skipped。`k` 沿用同 `(requestId, iteration)` 已物化条目数。
+
+## 5. 单一终态、取消与退出码
+
+### 5.1 状态机
+
+`validating → running → sealing → terminal`。配置失败在 `validating` 直接拒绝（无 report、退出码 2）。进入 `sealing` 后结果快照封存；取消/截止只在 `running` 的取消点生效：脚本 interrupt、传输等待/流读取、重试间隙或 `delayMs` 等待。`validating` 不运行脚本、不开网。
+
+每个运行 MUST 恰好进入一个终态：`passed` / `failed` / `cancelled` / `error`。终态由原子一次判定；迟到事件、重复取消、取消后的传输回调/脚本结果全部忽略。用例每次尝试也只有一个内部结果，只有最终尝试形成用例结果。取消后不写成功、不追加 Done/历史、不留下半成品临时响应文件；在途用例 `cancelled`，未开始位置按 4.5 补 `skipped` reason `run_cancelled`。取消发生在 `delayMs`/重试间隙（没有在途尝试）时直接终止并补 skipped；已经 `sealing` 后的取消信号忽略，不改变退出码或报告。
+
+报告序列化和写入在 `sealing` 后执行。单目标报告必须先写同目录临时文件，完整成功后再原子重命名；任何序列化/写入/重命名失败清理临时文件、不覆盖或留下半成品最终文件。多目标时任一目标失败即把结果覆盖为 `error/退出码 4`，已成功提交的其他目标仍是其完整有效文件，失败目标不得声称已写。
+
+### 5.2 退出码（优先顺序从高到低）
+
+| 码 | 含义 | 条件与行为 |
+| --- | --- | --- |
+| 4 | 内部/IO 失败 | 报告序列化/写入/重命名失败、显式持久化写入失败、内核不变量/未预期内部错误。覆盖其他结果；`status="error"`。报告目标写入失败时不产出可被当作成功的报告；CLI 必须在 stderr 给出脱敏错误并以 4 退出，绝不返回 0 |
+| 3 | 被取消/中断 | `running` 中接受取消信号并完成清理；覆盖此前用例失败或通过；`status="cancelled"`。CLI 仍使用 3，不另用 130 |
+| 2 | 用法/加载/配置错误 | 参数错误、文件不存在/解析失败、非法 WorkspaceSnapshot/RunPlan、空选择/`NO_CASES`、超静态上限、`UNSUPPORTED_CONCURRENCY` 等；未执行用例、未提交报告 |
+| 1 | 运行失败 | 任一用例最终 `failed` 或 `error`，或 `termination.reason` 是 `bail`/`case_limit`/`time_limit`（及显式持久化失败未升级时不存在）；`status="failed"`。报告在无 IO 失败时已完整写出 |
+| 0 | 通过 | `completed` 或 `next_request_stop`，且所有已物化用例都是 `passed` 或意向性停止未列出的剩余；没有 failed/error/cancelled 用例；`status="passed"` |
+
+注意：连接失败/脚本超时等是**用例 `error`**，退出码 1，不是内部错误 4；零用例是配置错误 2，不是空跑绿的 0。报告写出成功但结果为 failed/cancelled 时，报告内 `exitCode` 分别为 1/3。explicit `persistScriptWrites` 目标缺失或写入错误为 `error`、退出码 4、`termination.reason="persistence_failed"`，在途用例保留正常结果，剩余位置按 4.5 补 skipped，并停止调度。
+
+### 5.3 顶层结果判定
+
+- 若封存前接受取消 → `cancelled`（3）。
+- 否则若发生显式持久化失败/内部不变量错误/报告 IO 失败 → `error`（4）。
+- 否则若存在最终 `failed`/`error` 用例、bail 或资源上限终止 → `failed`（1）。
+- 否则 `passed`（0）。
+
+## 6. 报告契约
+
+### 6.1 通用规则
+
+- JSON `schemaVersion` 固定为字符串 `apilite.runner.report/v1`；UTF-8、无 BOM、字段名 camelCase。所有必填字段必须出现（包括 null/空数组/默认值），对象按本节顺序序列化便于 diff；数组保持语义顺序。时间戳 UTC RFC 3339 毫秒（`...Z`），耗时/字节为非负整数毫秒/字节。`runId` 为不透明 UUID 字符串，仅标识本次运行。
+- v1 内只允许新增可选字段且旧消费者可忽略；不得删除/改义/改类型既有字段。破坏性变更必须新版本标识（`.../v2`）并保留迁移期。消费者遇到未知 `status`/`exitCode` 不得当成功。JUnit 为下列固定映射，不新增自定义 schema。
+- **JSON 必填结构**：
+
+```json
+{
+  "schemaVersion": "apilite.runner.report/v1",
+  "runId": "uuid",
+  "startedAt": "2026-12-20T01:00:00.000Z",
+  "finishedAt": "2026-12-20T01:00:00.042Z",
+  "durationMs": 42,
+  "status": "passed",
+  "exitCode": 0,
+  "plan": {
+    "collectionId": "col", "environmentId": null, "iterations": 1,
+    "selection": {"mode": "all", "requestIds": []},
+    "failurePolicy": "continue", "maxAttempts": 1, "delayMs": 0,
+    "concurrency": 1, "runTimeoutMs": 1800000, "capture": "none",
+    "previewBytes": 2048, "persistScriptWrites": false
+  },
+  "termination": {"reason": "completed", "message": null},
+  "summary": {
+    "total": 1, "passed": 1, "failed": 0, "error": 0, "skipped": 0, "cancelled": 0,
+    "attempts": 1, "retries": 0,
+    "assertions": {"total": 1, "passed": 1, "failed": 0}
+  },
+  "cases": [{
+    "caseId": "c:col:r:req:i:0:k:0",
+    "collectionId": "col", "requestId": "req", "iteration": 0, "occurrence": 0,
+    "status": "passed", "reason": null, "attempts": 1, "retries": 0, "durationMs": 42,
+    "assertions": [{"id": "test:a:0", "name": "ok", "status": "passed", "error": null}],
+    "response": {"status": 200, "bytes": 12, "sha256": "hex"},
+    "responsePreview": null, "previewOmittedReason": "capture_policy",
+    "error": null
+  }],
+  "warnings": []
+}
+```
+
+- `termination.reason`：`completed` / `next_request_stop` / `bail` / `cancelled` / `case_limit` / `time_limit` / `persistence_failed` / `internal_error` / `report_write_failed`。`message` 为 null 或脱敏后 ≤1024 UTF-8 字节文本。
+- `summary.total = passed+failed+error+skipped+cancelled`（已物化条目数）；`attempts` 是所有用例实际尝试总数；`retries = Σ max(attempts-1,0)`；`assertions` 只汇总每个已执行用例最终尝试的断言结果。`durationMs` 是运行墙钟执行耗时；在确定性测试中可注入时钟。
+- 每个 case：`status` 为 `passed|failed|error|skipped|cancelled`。`reason`：passed=null；failed=`assertion_failed`；error=`error.code`；cancelled=`cancelled`；skipped 为 `bail|run_cancelled|run_time_limit|case_limit|persistence_failed`。`durationMs` 为该用例所有实际尝试耗时之和，不含用例间 delay；skipped 为 0。`retries=max(attempts-1,0)`。
+- `assertions[]` 仅最终尝试：`id` 为 4.3 规则；`name` 为脱敏/截断后的显示名；`status` 只有 `passed|failed`；`error` 通过为 null、失败为脱敏截断文本。预请求的 `pm.test` 也计入 `pre:a:*`，其失败不阻断 HTTP；脚本顶层异常不生成伪断言。
+- `response` 仅在 HTTP 响应体完整读完时为 `{status: HTTP 状态码, bytes: 解码后完整正文字节数, sha256: 完整正文原始字节的小写 SHA-256 hex}`，否则 null。hash/bytes 不因预览省略、捕获策略或截断而改变。
+- `responsePreview`：仅当 `capture` 对该用例生效（`all`，或 `failures` 且最终 `failed|error`）、预览上限 >0、响应为合法 UTF-8 文本文本且未被 secret taint 时存在：`{text, bytes, truncated}`。先做 7.1 脱敏，再按 UTF-8 边界截到 ≤`previewBytes` 字节；`bytes` 是存储后 `text` 的 UTF-8 字节数；`truncated=true` 当且仅当脱敏后的文本因 `previewBytes` 被截短（脱敏替换本身不算截断）。默认 `capture=none` 时预览恒 null。`previewOmittedReason` 在预览存在时为 null；否则为 `capture_policy`（未请求/策略不适用/上限为 0）、`secret_taint`（若否则会捕获，但脚本读过 secret）或 `non_text`（二进制/非 UTF-8 文本）。请求头/请求体/完整响应永不进入报告。
+- `error`：仅 `status="error"` 时非 null：`{code, phase, message}`；`phase` 为 `pre_request|request|tests|control|report|persistence`。稳定 `code` 至少包括：`connection_failed`、`request_timeout`、`response_read_failed`、`response_too_large`、`invalid_request`、`script_error`、`script_timeout`、`next_request_not_found`、`next_request_ambiguous`、`assertion_limit_exceeded`、`run_time_limit`、`report_write_failed`、`persistence_failed`、`internal_error`。`message` 脱敏截断。失败断言不是 error；skipped/cancelled/passed 的 error 为 null。
+- `warnings`：`{code, message}` 数组，按首次出现顺序去重；`legacy_postman_api` 每次运行最多一条。文本同样脱敏截断。
+
+### 6.2 JUnit 映射
+
+标准 JUnit XML 仅承载用例，退出码含义通过 testsuite properties 保留：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="ApiLite Runner" tests="T" failures="F" errors="E" skipped="S" time="D.TTT">
+  <testsuite name="apilite.runner" tests="T" failures="F" errors="E" skipped="S" time="D.TTT" timestamp="...">
+    <properties>
+      <property name="apilite.status" value="failed"/>
+      <property name="apilite.exitCode" value="1"/>
+    </properties>
+    <testcase classname="apilite.col" name="req#0.0" time="0.042">
+      <failure type="AssertionFailure" message="...">...</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+```
+
+- 每个已物化 case 恰好一个 `<testcase>`，按报告顺序；`classname="apilite."+collectionId`，`name="<requestId>#<iteration>.<occurrence>"`，不包含可变显示名；`time` 为 `durationMs/1000` 固定三位小数、点号小数点。
+- `T=total`；`F=failed`；`E=error`；`S=skipped+cancelled`；testsuite/root 的 `time` 为顶层 `durationMs/1000` 三位小数，`timestamp` 为 `startedAt`。
+- `passed` 空 testcase；`failed` 子元素 `<failure type="AssertionFailure" message="...">`，列出该用例失败断言 ID/脱敏截断文本（预算内）；`error` 子元素 `<error type="<error.code>" message="<脱敏 message>"/>`；`skipped` 与 `cancelled` 子元素 `<skipped message="<reason 或 cancelled>"/>`。所有属性/文本按 XML 1.0 转义并剔除非法控制字符，脱敏与长度上限同 JSON。绝不含响应预览、请求头、脚本源码或原始错误堆栈。
+- `properties` 两个属性始终写出，使 JUnit 消费者或人类能区分取消（3）与普通 skipped。
+
+### 6.3 CLI 人类输出与 `--summary-only`
+
+- stdout 永远不是完整报告且永不输出响应正文、秘密、请求头或脚本源码。默认（`--summary-only` 关闭）每物化用例一行简短脱敏状态（ID/状态/耗时/机器 reason），最后汇总；`--summary-only` 只输出汇总与退出码含义，不输出逐用例行。该开关不改变 JSON/JUnit 文件内容。
+- 默认每行 ≤512 字节、stdout 进度部分总量上限 4 MiB；超过后不再追加 case 行并加一条截断提示，但汇总与报告仍完整产生。stderr 只输出脱敏、截断的诊断；报告 IO 失败必须在此显式说明并非零退出。
+- CLI 不从 shell 环境变量读取 API 变量、token、cookie、代理或其他凭据；除显式传入的变量/环境/覆盖 flag 外，进程环境和系统凭据不可见。默认不自动使用环境代理；任何继承必须显式 opt-in。加载/导入/校验/未来的 dry-run 只解析，不执行脚本、不联网。
+
+## 7. 脱敏、数据与安全
+
+### 7.1 统一脱敏
+
+- 所有字符串进入报告/进度/错误输出前，复用同一套中心脱敏规则（现有 `privacy.rs` / `redact.rs` 的 secret 变体与历史脱敏语义）：已知 secret 值的字面量、与 `encodeURIComponent` 对齐的百分号编码、标准 Base64（带 padding）、无 padding Base64url、JSON 转义表示均替换为 `[REDACTED]`。变体按长度降序替换，已知 secret 值来自生效的 secret 变量、认证派生凭据等全部生效来源；空值或长度 <4 的新 secret 不进入值擦除集合但仍受引用级 taint 保护。
+- 对断言名称/错误、`error.message`、warnings、预览文本先脱敏**后**按字节截断，禁止先截断导致只泄露 secret 前缀；截断不拆 UTF-8 码点。401/500 的响应正文若在显式 capture 下展示，同样先擦除已知变体。
+- 若任一次脚本读到 secret（`secret_read/secretRead` taint），该最终尝试的 `responsePreview` 必须省略（reason `secret_taint`），且该尝试产生的自由文本断言名称/断言错误/用例错误消息/该用例触发的 warnings 统一替换为固定 `[REDACTED: secret read]`（稳定 ID、状态、机器码、字节/hash 保留）。这防止脚本对 secret 做切片/拼接等非完整变体变换后经错误文本外泄。未读 secret 的用例只做 7.1 变体擦除。
+- 报告 schema 没有请求快照、请求/响应头、Cookie/Set-Cookie、脚本文本、临时文件路径、日志或堆栈字段；不得以后加调试字段之名放回。`response.sha256`/`bytes` 是完整性元数据，不是正文。
+- 夹具只使用明显合成的 sentinel，不含真实凭据。契约测试必须扫描整个序列化 JSON/JUnit/stdout/stderr，断言原始值及 7.1 编码变体都不出现，同时检查 `[REDACTED]` 行为。
+
+### 7.2 可选持久化（`persistScriptWrites=true`）
+
+- 仅适配器显式 flag/确认开关可开启；默认与 CLI 无 flag 时从不写 DB。开启后，最终尝试为正常 `passed`/`failed` 时，把成功的 environment/collectionVariables/globals delta 按现有原子 delta/修订号/tombstone/secret 标记规则写入捕获的目标；`pm.variables` 永不写。
+- 目标在运行中被删除或持久化写失败：不回落写入别的环境，不吞掉；`termination.reason="persistence_failed"`、`status="error"`、退出码 4，剩余计划项 `skipped` reason `persistence_failed`。默认关闭时不产生任何 DB 写入。
+
+## 8. 夹具、验收与后续切片
+
+- `tests/fixtures/runner/` 是本契约的可执行数据规范：`README.md` 给出夹具 schema 与字段断言规则；`manifest.json` 列需求覆盖与目标切片；各 `*.json` 是声明式输入/预期结果，不是可直接运行的实现，也不含可执行脚本文件。夹具中的脚本文本仅作为 Runner 输入数据，未来由沙箱执行；现在不会被任何加载步骤执行。
+- 夹具通过 mock 传输、确定性时钟和取消事件驱动；期望值只列可观察核心字段，不固定 runId/绝对时间/真实延迟。未来契约测试必须断言列出的字段完全相等、cases 顺序一致、JUnit 计数/映射一致、禁止子串缺席。
+- 后续切片顺序保持：执行内核与内核契约测试 → 报告/退出码 → CLI `run` → Runner UI 按需加载 → 全量验收后发布 v0.3.0；每切片只实现自己范围并启用对应夹具，不把本 ADR 写成已交付。
+
+## 影响
+
+- 现有单次发送继续可用；Runner/CLI 实现必须把变量/请求构造/断言/脱敏收敛到内核，禁止复制第二套规则。现有 `history`/schema 在本切片不变，未发布 0.3.0。
+- 用户可预期：失败不会静默变绿，报告写入失败退出 4，取消退出 3，配置错误退出 2，空选择不返回 0；脚本写变量默认只活到本次运行结束，循环有界，秘密不会因默认报告或错误文本落盘。
+- 代价：`concurrency>1`、HTML/CSV、重试退避、旧 `postman.*` 全量兼容、持久化开关的 UI 不在本切片；JUnit 取消只用 skipped+properties 表达。上述均不得在文档中写成已支持。

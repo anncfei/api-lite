@@ -1,0 +1,211 @@
+{
+  "schemaVersion": "apilite.runner.fixture/v1",
+  "suite": "config",
+  "scenarios": [
+    {
+      "id": "CONFIG-01",
+      "title": "空选择是 NO_CASES 配置错误（退出码 2，不执行请求、不写报告）",
+      "requirements": [
+        "RUN-LIMITS",
+        "RUN-OUTCOME-EXIT"
+      ],
+      "plan": {
+        "collectionId": "col-config",
+        "selection": {
+          "mode": "ids",
+          "requestIds": []
+        }
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-config",
+            "name": "Config vectors",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-config-1",
+                "name": "Config request 1",
+                "method": "GET",
+                "url": "http://runner.invalid/config",
+                "headers": [],
+                "scripts": {
+                  "enabled": false,
+                  "preRequest": "",
+                  "tests": ""
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [],
+      "events": [],
+      "expected": {
+        "rejected": true,
+        "exitCode": 2,
+        "errorCode": "NO_CASES",
+        "casesExecuted": 0,
+        "reportCommitted": false,
+        "persistenceMutations": 0
+      }
+    },
+    {
+      "id": "CONFIG-02",
+      "title": "静态计划 2×10000 超过 10000 用例上限是 PLAN_TOO_LARGE（仍为配置错误 2）",
+      "requirements": [
+        "RUN-LIMITS",
+        "RUN-OUTCOME-EXIT"
+      ],
+      "plan": {
+        "collectionId": "col-config",
+        "iterations": 10000
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-config",
+            "name": "Config vectors",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-config-1",
+                "name": "Config request 1",
+                "method": "GET",
+                "url": "http://runner.invalid/config",
+                "headers": [],
+                "scripts": {
+                  "enabled": false,
+                  "preRequest": "",
+                  "tests": ""
+                }
+              },
+              {
+                "id": "req-config-2",
+                "name": "Config request 2",
+                "method": "GET",
+                "url": "http://runner.invalid/config",
+                "headers": [],
+                "scripts": {
+                  "enabled": false,
+                  "preRequest": "",
+                  "tests": ""
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [],
+      "events": [],
+      "expected": {
+        "rejected": true,
+        "exitCode": 2,
+        "errorCode": "PLAN_TOO_LARGE",
+        "casesExecuted": 0,
+        "reportCommitted": false,
+        "persistenceMutations": 0
+      }
+    },
+    {
+      "id": "CONFIG-03",
+      "title": "v1 不接受 concurrency=2，不静默串行化，UNSUPPORTED_CONCURRENCY",
+      "requirements": [
+        "RUN-LIMITS",
+        "RUN-FLOW",
+        "RUN-OUTCOME-EXIT"
+      ],
+      "plan": {
+        "collectionId": "col-config",
+        "concurrency": 2
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-config",
+            "name": "Config vectors",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-config-1",
+                "name": "Config request 1",
+                "method": "GET",
+                "url": "http://runner.invalid/config",
+                "headers": [],
+                "scripts": {
+                  "enabled": false,
+                  "preRequest": "",
+                  "tests": ""
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [],
+      "events": [],
+      "expected": {
+        "rejected": true,
+        "exitCode": 2,
+        "errorCode": "UNSUPPORTED_CONCURRENCY",
+        "casesExecuted": 0,
+        "reportCommitted": false,
+        "persistenceMutations": 0
+      }
+    },
+    {
+      "id": "CONFIG-04",
+      "title": "maxAttempts 超出 1..5 是 INVALID_PLAN，0 个用例被执行",
+      "requirements": [
+        "RUN-LIMITS",
+        "RUN-RETRY-BAIL",
+        "RUN-OUTCOME-EXIT"
+      ],
+      "plan": {
+        "collectionId": "col-config",
+        "maxAttempts": 6
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-config",
+            "name": "Config vectors",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-config-1",
+                "name": "Config request 1",
+                "method": "GET",
+                "url": "http://runner.invalid/config",
+                "headers": [],
+                "scripts": {
+                  "enabled": false,
+                  "preRequest": "",
+                  "tests": ""
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [],
+      "events": [],
+      "expected": {
+        "rejected": true,
+        "exitCode": 2,
+        "errorCode": "INVALID_PLAN",
+        "casesExecuted": 0,
+        "reportCommitted": false,
+        "persistenceMutations": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,431 @@
+{
+  "schemaVersion": "apilite.runner.fixture/v1",
+  "suite": "failures",
+  "scenarios": [
+    {
+      "id": "ERR-01",
+      "title": "连接失败是 case error（非内部错误），不运行测试脚本",
+      "requirements": [
+        "RUN-RETRY-BAIL",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-errors"
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-errors",
+            "name": "Errors",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-connect",
+                "name": "Unreachable",
+                "method": "GET",
+                "url": "http://runner.invalid/refused",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"must not run\", function () { pm.expect(true).to.equal(true); });"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-connect",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "failure": {
+            "code": "connection_failed",
+            "message": "synthetic connection refused"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 1,
+        "status": "failed",
+        "termination": {
+          "reason": "completed",
+          "message": null
+        },
+        "summary": {
+          "total": 1,
+          "passed": 0,
+          "failed": 0,
+          "error": 1,
+          "skipped": 0,
+          "cancelled": 0,
+          "attempts": 1,
+          "retries": 0,
+          "assertions": {
+            "total": 0,
+            "passed": 0,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-errors:r:req-connect:i:0:k:0",
+            "collectionId": "col-errors",
+            "requestId": "req-connect",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "error",
+            "reason": "connection_failed",
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [],
+            "response": null,
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": {
+              "code": "connection_failed",
+              "phase": "request"
+            }
+          }
+        ],
+        "warnings": [],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 1,
+          "skipped": 0,
+          "exitCode": 1,
+          "status": "failed",
+          "testcaseNames": [
+            "req-connect#0.0"
+          ]
+        }
+      }
+    },
+    {
+      "id": "ERR-02",
+      "title": "脚本超时丢弃本次尝试写入，后续用例不继承失败尝试状态",
+      "requirements": [
+        "RUN-VARIABLES",
+        "RUN-LIMITS",
+        "RUN-RETRY-BAIL",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-timeout"
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-timeout",
+            "name": "Timeout rollback",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-timeout",
+                "name": "Infinite tests script",
+                "method": "GET",
+                "url": "http://runner.invalid/timeout",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.environment.set(\"leakedFromTimeout\", \"must-not-commit\");\npm.variables.set(\"leakedRuntime\", \"must-not-commit\");\nwhile (true) {}"
+                }
+              },
+              {
+                "id": "req-after-timeout",
+                "name": "Check clean scope",
+                "method": "GET",
+                "url": "http://runner.invalid/after-timeout",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"timeout side effects discarded\", function () {\n  pm.expect(pm.environment.has(\"leakedFromTimeout\")).to.equal(false);\n  pm.expect(pm.variables.has(\"leakedRuntime\")).to.equal(false);\n});"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-timeout",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "never tested"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-after-timeout",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "clean"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 1,
+        "status": "failed",
+        "termination": {
+          "reason": "completed",
+          "message": null
+        },
+        "summary": {
+          "total": 2,
+          "passed": 1,
+          "failed": 0,
+          "error": 1,
+          "skipped": 0,
+          "cancelled": 0,
+          "attempts": 2,
+          "retries": 0,
+          "assertions": {
+            "total": 1,
+            "passed": 1,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-timeout:r:req-timeout:i:0:k:0",
+            "collectionId": "col-timeout",
+            "requestId": "req-timeout",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "error",
+            "reason": "script_timeout",
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [],
+            "response": {
+              "status": 200,
+              "bytes": 12,
+              "sha256": "2cb1f10b7c12d765617a8e4fe8adc29d996005adaaf6efc73d09ef7759fb08a9"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": {
+              "code": "script_timeout",
+              "phase": "tests"
+            }
+          },
+          {
+            "caseId": "c:col-timeout:r:req-after-timeout:i:0:k:0",
+            "collectionId": "col-timeout",
+            "requestId": "req-after-timeout",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "timeout side effects discarded",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 5,
+              "sha256": "3b066804f6d1d077173cfe4d06002e6a61e6f21c2b2e648417962115f1afcd8e"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 1,
+          "skipped": 0,
+          "exitCode": 1,
+          "status": "failed",
+          "testcaseNames": [
+            "req-timeout#0.0",
+            "req-after-timeout#0.0"
+          ]
+        }
+      }
+    },
+    {
+      "id": "ERR-03",
+      "title": "在途尝试取消为 cancelled，其余计划项 skipped，退出码 3",
+      "requirements": [
+        "RUN-CANCEL-TERMINAL",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-cancel",
+        "capture": "all"
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-cancel",
+            "name": "Cancel",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-slow",
+                "name": "Slow request",
+                "method": "GET",
+                "url": "http://runner.invalid/slow",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"cancelled path must not pass\", function () { pm.expect(true).to.equal(true); });"
+                }
+              },
+              {
+                "id": "req-never",
+                "name": "Never starts",
+                "method": "GET",
+                "url": "http://runner.invalid/never",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"must not run\", function () { pm.expect(true).to.equal(true); });"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [],
+      "events": [
+        {
+          "when": "attempt_started",
+          "target": {
+            "requestId": "req-slow",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "action": "cancel"
+        }
+      ],
+      "expected": {
+        "exitCode": 3,
+        "status": "cancelled",
+        "termination": {
+          "reason": "cancelled",
+          "message": null
+        },
+        "summary": {
+          "total": 2,
+          "passed": 0,
+          "failed": 0,
+          "error": 0,
+          "skipped": 1,
+          "cancelled": 1,
+          "attempts": 1,
+          "retries": 0,
+          "assertions": {
+            "total": 0,
+            "passed": 0,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-cancel:r:req-slow:i:0:k:0",
+            "collectionId": "col-cancel",
+            "requestId": "req-slow",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "cancelled",
+            "reason": "cancelled",
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [],
+            "response": null,
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-cancel:r:req-never:i:0:k:0",
+            "collectionId": "col-cancel",
+            "requestId": "req-never",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "skipped",
+            "reason": "run_cancelled",
+            "attempts": 0,
+            "retries": 0,
+            "assertions": [],
+            "response": null,
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 2,
+          "exitCode": 3,
+          "status": "cancelled",
+          "testcaseNames": [
+            "req-slow#0.0",
+            "req-never#0.0"
+          ]
+        }
+      }
+    }
+  ]
+}

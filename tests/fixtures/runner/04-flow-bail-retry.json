@@ -1,0 +1,1247 @@
+{
+  "schemaVersion": "apilite.runner.fixture/v1",
+  "suite": "flow",
+  "scenarios": [
+    {
+      "id": "FLOW-01",
+      "title": "三迭代顺序与运行作用域跨用例、跨迭代累积，默认不落库",
+      "requirements": [
+        "RUN-FLOW",
+        "RUN-VARIABLES",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-iterations",
+        "iterations": 3
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-iterations",
+            "name": "Iterations",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-counter",
+                "name": "Increment counter",
+                "method": "GET",
+                "url": "http://runner.invalid/counter",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "var next = String(Number(pm.environment.get(\"counter\") || \"0\") + 1);\npm.environment.set(\"counter\", next);\npm.test(\"counter set for this iteration\", function () {\n  pm.expect(pm.environment.get(\"counter\")).to.equal(next);\n});"
+                }
+              },
+              {
+                "id": "req-reader",
+                "name": "Read counter",
+                "method": "GET",
+                "url": "http://runner.invalid/reader",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"run-local counter survives across cases and iterations\", function () {\n  pm.expect(pm.response.text()).to.equal(pm.environment.get(\"counter\"));\n});"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-counter",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "counter"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-reader",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "1"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-counter",
+            "iteration": 1,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "counter"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-reader",
+            "iteration": 1,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "2"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-counter",
+            "iteration": 2,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "counter"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-reader",
+            "iteration": 2,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "3"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 0,
+        "status": "passed",
+        "termination": {
+          "reason": "completed",
+          "message": null
+        },
+        "summary": {
+          "total": 6,
+          "passed": 6,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "attempts": 6,
+          "retries": 0,
+          "assertions": {
+            "total": 6,
+            "passed": 6,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-iterations:r:req-counter:i:0:k:0",
+            "collectionId": "col-iterations",
+            "requestId": "req-counter",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "counter set for this iteration",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 7,
+              "sha256": "efe899c74558f20b08bbc19bf0228c0c25bddb7871d80bd34ac8b33c030b3698"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-iterations:r:req-reader:i:0:k:0",
+            "collectionId": "col-iterations",
+            "requestId": "req-reader",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "run-local counter survives across cases and iterations",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 1,
+              "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-iterations:r:req-counter:i:1:k:0",
+            "collectionId": "col-iterations",
+            "requestId": "req-counter",
+            "iteration": 1,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "counter set for this iteration",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 7,
+              "sha256": "efe899c74558f20b08bbc19bf0228c0c25bddb7871d80bd34ac8b33c030b3698"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-iterations:r:req-reader:i:1:k:0",
+            "collectionId": "col-iterations",
+            "requestId": "req-reader",
+            "iteration": 1,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "run-local counter survives across cases and iterations",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 1,
+              "sha256": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-iterations:r:req-counter:i:2:k:0",
+            "collectionId": "col-iterations",
+            "requestId": "req-counter",
+            "iteration": 2,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "counter set for this iteration",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 7,
+              "sha256": "efe899c74558f20b08bbc19bf0228c0c25bddb7871d80bd34ac8b33c030b3698"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-iterations:r:req-reader:i:2:k:0",
+            "collectionId": "col-iterations",
+            "requestId": "req-reader",
+            "iteration": 2,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "run-local counter survives across cases and iterations",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 1,
+              "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "exitCode": 0,
+          "status": "passed",
+          "testcaseNames": [
+            "req-counter#0.0",
+            "req-reader#0.0",
+            "req-counter#1.0",
+            "req-reader#1.0",
+            "req-counter#2.0",
+            "req-reader#2.0"
+          ]
+        }
+      }
+    },
+    {
+      "id": "FLOW-02",
+      "title": "setNextRequest：requestId 优先于同名显示名，旧别名可用，循环重访 k 递增，null 正常停止全部迭代",
+      "requirements": [
+        "RUN-FLOW",
+        "RUN-CASE-IDENTITY",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-flow",
+        "iterations": 2
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-flow",
+            "name": "Flow control",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-a",
+                "name": "Alpha",
+                "method": "GET",
+                "url": "http://runner.invalid/a",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "var loopDone = pm.variables.get(\"loopDone\") === \"yes\";\npm.test(\"visit is deterministic\", function () {\n  pm.expect(pm.response.text()).to.equal(\"ok\");\n});\nif (loopDone) {\n  pm.execution.setNextRequest(null);\n} else {\n  pm.variables.set(\"loopDone\", \"yes\");\n  pm.execution.setNextRequest(\"req-c\");\n}"
+                }
+              },
+              {
+                "id": "req-b",
+                "name": "req-c",
+                "method": "GET",
+                "url": "http://runner.invalid/b",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"jumped-over request must not run\", function () { pm.expect(true).to.equal(false); });"
+                }
+              },
+              {
+                "id": "req-c",
+                "name": "Gamma",
+                "method": "GET",
+                "url": "http://runner.invalid/c",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "postman.setNextRequest(\"Delta\");\npm.test(\"legacy alias still callable\", function () { pm.expect(true).to.equal(true); });"
+                }
+              },
+              {
+                "id": "req-d",
+                "name": "Delta",
+                "method": "GET",
+                "url": "http://runner.invalid/d",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.execution.setNextRequest(\"req-a\");\npm.test(\"jumps back by id\", function () { pm.expect(true).to.equal(true); });"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-a",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "ok"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-b",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "b"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-c",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "ok"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-d",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "ok"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-a",
+            "iteration": 0,
+            "occurrence": 1,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "ok"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 0,
+        "status": "passed",
+        "termination": {
+          "reason": "next_request_stop",
+          "message": null
+        },
+        "summary": {
+          "total": 4,
+          "passed": 4,
+          "failed": 0,
+          "error": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "attempts": 4,
+          "retries": 0,
+          "assertions": {
+            "total": 4,
+            "passed": 4,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-flow:r:req-a:i:0:k:0",
+            "collectionId": "col-flow",
+            "requestId": "req-a",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "visit is deterministic",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 2,
+              "sha256": "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-flow:r:req-c:i:0:k:0",
+            "collectionId": "col-flow",
+            "requestId": "req-c",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "legacy alias still callable",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 2,
+              "sha256": "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-flow:r:req-d:i:0:k:0",
+            "collectionId": "col-flow",
+            "requestId": "req-d",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "jumps back by id",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 2,
+              "sha256": "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-flow:r:req-a:i:0:k:1",
+            "collectionId": "col-flow",
+            "requestId": "req-a",
+            "iteration": 0,
+            "occurrence": 1,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "visit is deterministic",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 2,
+              "sha256": "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [
+          {
+            "code": "legacy_postman_api"
+          }
+        ],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "exitCode": 0,
+          "status": "passed",
+          "testcaseNames": [
+            "req-a#0.0",
+            "req-c#0.0",
+            "req-d#0.0",
+            "req-a#0.1"
+          ]
+        }
+      }
+    },
+    {
+      "id": "FLOW-03",
+      "title": "按显示名回退命中多个请求是 next_request_ambiguous；保留已记录断言并按默认游标继续",
+      "requirements": [
+        "RUN-FLOW",
+        "RUN-RETRY-BAIL",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-ambiguous"
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-ambiguous",
+            "name": "Ambiguous flow target",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-start",
+                "name": "Start",
+                "method": "GET",
+                "url": "http://runner.invalid/start",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"control error still retains completed assertions\", function () { pm.expect(true).to.equal(true); });\npm.execution.setNextRequest(\"Dup\");"
+                }
+              },
+              {
+                "id": "req-dup-1",
+                "name": "Dup",
+                "method": "GET",
+                "url": "http://runner.invalid/dup-1",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"dup 1 default flow\", function () { pm.expect(true).to.equal(true); });"
+                }
+              },
+              {
+                "id": "req-dup-2",
+                "name": "Dup",
+                "method": "GET",
+                "url": "http://runner.invalid/dup-2",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"dup 2 default flow\", function () { pm.expect(true).to.equal(true); });"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-start",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "start"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-dup-1",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "dup"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-dup-2",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "dup"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 1,
+        "status": "failed",
+        "termination": {
+          "reason": "completed",
+          "message": null
+        },
+        "summary": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "error": 1,
+          "skipped": 0,
+          "cancelled": 0,
+          "attempts": 3,
+          "retries": 0,
+          "assertions": {
+            "total": 3,
+            "passed": 3,
+            "failed": 0
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-ambiguous:r:req-start:i:0:k:0",
+            "collectionId": "col-ambiguous",
+            "requestId": "req-start",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "error",
+            "reason": "next_request_ambiguous",
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "control error still retains completed assertions",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 5,
+              "sha256": "cced28c6dc3f99c2396a5eaad732bf6b28142335892b1cd0e6af6cdb53f5ccfa"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": {
+              "code": "next_request_ambiguous",
+              "phase": "control"
+            }
+          },
+          {
+            "caseId": "c:col-ambiguous:r:req-dup-1:i:0:k:0",
+            "collectionId": "col-ambiguous",
+            "requestId": "req-dup-1",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "dup 1 default flow",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 3,
+              "sha256": "9eb6203435cb3e0033f544e3bf6f1b74b138c765fc489a38a092e8f7adbd9638"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-ambiguous:r:req-dup-2:i:0:k:0",
+            "collectionId": "col-ambiguous",
+            "requestId": "req-dup-2",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "dup 2 default flow",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 3,
+              "sha256": "9eb6203435cb3e0033f544e3bf6f1b74b138c765fc489a38a092e8f7adbd9638"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 1,
+          "skipped": 0,
+          "exitCode": 1,
+          "status": "failed",
+          "testcaseNames": [
+            "req-start#0.0",
+            "req-dup-1#0.0",
+            "req-dup-2#0.0"
+          ]
+        }
+      }
+    },
+    {
+      "id": "FLOW-04",
+      "title": "失败尝试写入隔离与重试；最终通过后继续；耗尽尝试后 bail，其余项 skipped",
+      "requirements": [
+        "RUN-RETRY-BAIL",
+        "RUN-VARIABLES",
+        "RUN-OUTCOME-EXIT",
+        "RUN-REPORT-SCHEMA"
+      ],
+      "plan": {
+        "collectionId": "col-retry-bail",
+        "maxAttempts": 2,
+        "failurePolicy": "bail"
+      },
+      "workspace": {
+        "globals": [],
+        "environments": [],
+        "collections": [
+          {
+            "id": "col-retry-bail",
+            "name": "Retry and bail",
+            "variables": [],
+            "requests": [
+              {
+                "id": "req-flaky",
+                "name": "Flaky",
+                "method": "GET",
+                "url": "http://runner.invalid/flaky",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "var attemptText = pm.response.text();\nif (attemptText === \"attempt-2\") {\n  pm.test(\"final attempt passes and sees clean writes\", function () {\n    pm.expect(pm.environment.has(\"leak\")).to.equal(false);\n  });\n  pm.environment.set(\"leak\", \"committed-final\");\n} else {\n  pm.environment.set(\"leak\", \"from-failed-attempt\");\n  pm.test(\"first attempt fails\", function () { pm.expect(1).to.equal(2); });\n}"
+                }
+              },
+              {
+                "id": "req-check",
+                "name": "Check",
+                "method": "GET",
+                "url": "http://runner.invalid/check",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"final attempt writes visible\", function () {\n  pm.expect(pm.environment.get(\"leak\")).to.equal(\"committed-final\");\n});"
+                }
+              },
+              {
+                "id": "req-bail",
+                "name": "Bail",
+                "method": "GET",
+                "url": "http://runner.invalid/bail",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.environment.set(\"bailWrite\", \"must-not-commit\");\npm.test(\"always fails\", function () { pm.expect(1).to.equal(2); });"
+                }
+              },
+              {
+                "id": "req-after",
+                "name": "After bail",
+                "method": "GET",
+                "url": "http://runner.invalid/after",
+                "headers": [],
+                "scripts": {
+                  "enabled": true,
+                  "preRequest": "",
+                  "tests": "pm.test(\"must not run\", function () { pm.expect(true).to.equal(true); });"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transport": [
+        {
+          "match": {
+            "requestId": "req-flaky",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "attempt-1"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-flaky",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 2
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "attempt-2"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-check",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "check"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-bail",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 1
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "bail-1"
+          }
+        },
+        {
+          "match": {
+            "requestId": "req-bail",
+            "iteration": 0,
+            "occurrence": 0,
+            "attempt": 2
+          },
+          "response": {
+            "status": 200,
+            "headers": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              }
+            ],
+            "body": "bail-2"
+          }
+        }
+      ],
+      "events": [],
+      "expected": {
+        "exitCode": 1,
+        "status": "failed",
+        "termination": {
+          "reason": "bail",
+          "message": null
+        },
+        "summary": {
+          "total": 4,
+          "passed": 2,
+          "failed": 1,
+          "error": 0,
+          "skipped": 1,
+          "cancelled": 0,
+          "attempts": 5,
+          "retries": 2,
+          "assertions": {
+            "total": 3,
+            "passed": 2,
+            "failed": 1
+          }
+        },
+        "cases": [
+          {
+            "caseId": "c:col-retry-bail:r:req-flaky:i:0:k:0",
+            "collectionId": "col-retry-bail",
+            "requestId": "req-flaky",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 2,
+            "retries": 1,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "final attempt passes and sees clean writes",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 9,
+              "sha256": "66708974e5efa736dfb98996c3e198c012e29dc210e1b4f47cd5d093bdd7561d"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-retry-bail:r:req-check:i:0:k:0",
+            "collectionId": "col-retry-bail",
+            "requestId": "req-check",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "passed",
+            "reason": null,
+            "attempts": 1,
+            "retries": 0,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "final attempt writes visible",
+                "status": "passed",
+                "error": null
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 5,
+              "sha256": "20f65c28671b40937c5bf23acc7c6f37e5a5ec0622e347b57685725df5ba9e50"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-retry-bail:r:req-bail:i:0:k:0",
+            "collectionId": "col-retry-bail",
+            "requestId": "req-bail",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "failed",
+            "reason": "assertion_failed",
+            "attempts": 2,
+            "retries": 1,
+            "assertions": [
+              {
+                "id": "test:a:0",
+                "name": "always fails",
+                "status": "failed"
+              }
+            ],
+            "response": {
+              "status": 200,
+              "bytes": 6,
+              "sha256": "ad080d5c06de6f3cc27ea922a9133e10dc488f217382f56f3917565c76235f8b"
+            },
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          },
+          {
+            "caseId": "c:col-retry-bail:r:req-after:i:0:k:0",
+            "collectionId": "col-retry-bail",
+            "requestId": "req-after",
+            "iteration": 0,
+            "occurrence": 0,
+            "status": "skipped",
+            "reason": "bail",
+            "attempts": 0,
+            "retries": 0,
+            "assertions": [],
+            "response": null,
+            "responsePreview": null,
+            "previewOmittedReason": "capture_policy",
+            "error": null
+          }
+        ],
+        "warnings": [],
+        "reportCommitted": true,
+        "persistenceMutations": 0,
+        "junit": {
+          "tests": 4,
+          "failures": 1,
+          "errors": 0,
+          "skipped": 1,
+          "exitCode": 1,
+          "status": "failed",
+          "testcaseNames": [
+            "req-flaky#0.0",
+            "req-check#0.0",
+            "req-bail#0.0",
+            "req-after#0.0"
+          ]
+        }
+      }
+    }
+  ]
+}

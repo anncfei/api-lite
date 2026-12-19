@@ -1,0 +1,465 @@
+{
+  "schemaVersion": "apilite.runner.fixture-manifest/v1",
+  "contract": "docs/decisions/runner.md",
+  "fixtureSchemaVersion": "apilite.runner.fixture/v1",
+  "targetRelease": "0.3.0",
+  "status": "contract-only",
+  "suites": [
+    {
+      "file": "01-variable-precedence.json",
+      "suite": "variables",
+      "scenarios": [
+        "VAR-01"
+      ]
+    },
+    {
+      "file": "02-assertions-and-ids.json",
+      "suite": "assertions",
+      "scenarios": [
+        "ASSERT-01",
+        "ASSERT-02"
+      ]
+    },
+    {
+      "file": "03-failures-and-cancellation.json",
+      "suite": "failures",
+      "scenarios": [
+        "ERR-01",
+        "ERR-02",
+        "ERR-03"
+      ]
+    },
+    {
+      "file": "04-flow-bail-retry.json",
+      "suite": "flow",
+      "scenarios": [
+        "FLOW-01",
+        "FLOW-02",
+        "FLOW-03",
+        "FLOW-04"
+      ]
+    },
+    {
+      "file": "05-reports-and-redaction.json",
+      "suite": "reports",
+      "scenarios": [
+        "REPORT-01",
+        "REPORT-02",
+        "REPORT-03",
+        "REPORT-04"
+      ]
+    },
+    {
+      "file": "06-limits-and-config.json",
+      "suite": "config",
+      "scenarios": [
+        "CONFIG-01",
+        "CONFIG-02",
+        "CONFIG-03",
+        "CONFIG-04"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "RUN-KERNEL-PARITY",
+      "description": "GUI/CLI 共用 Rust 内核语义；变量、请求构造、脚本、结果和脱敏没有两套实现；mock 传输/假时钟可离线验证。",
+      "fixtures": [
+        "VAR-01"
+      ],
+      "futureChecks": [
+        "kernel-parity-golden-driver",
+        "gui-runner-command-uses-kernel",
+        "cli-run-uses-kernel-without-webview-or-node"
+      ]
+    },
+    {
+      "id": "RUN-VARIABLES",
+      "description": "优先级、递归/未知占位符、脚本生效视图、run scope 默认仅本次运行且跨迭代累积、错误/重试尝试写入隔离、显式持久化开关。",
+      "fixtures": [
+        "VAR-01",
+        "ERR-02",
+        "FLOW-01",
+        "FLOW-04"
+      ],
+      "futureChecks": [
+        "explicit-persist-script-writes-true-commits-delta",
+        "explicit-persist-script-writes-failure-is-exit-4",
+        "pm-variables-never-persisted"
+      ]
+    },
+    {
+      "id": "RUN-CASE-IDENTITY",
+      "description": "稳定 caseId 不依赖显示名；断言按 phase+调用序编号；HTTP 状态与断言解耦；重名与零断言可区分。",
+      "fixtures": [
+        "ASSERT-01",
+        "ASSERT-02",
+        "FLOW-02"
+      ],
+      "futureChecks": [
+        "case-id-percent-encoding-unicode-and-delimiters",
+        "display-name-change-does-not-change-id"
+      ]
+    },
+    {
+      "id": "RUN-RETRY-BAIL",
+      "description": "失败/错误分类、重试最终尝试语义、bail 触发与 skipped 物化、断言统计仅最终尝试。",
+      "fixtures": [
+        "ASSERT-01",
+        "ERR-01",
+        "ERR-02",
+        "FLOW-03",
+        "FLOW-04",
+        "CONFIG-04"
+      ],
+      "futureChecks": [
+        "retry-maxAttempts-5-bound",
+        "pre-request-error-does-not-send-http",
+        "retry-error-final-no-write-commit"
+      ]
+    },
+    {
+      "id": "RUN-FLOW",
+      "description": "多迭代顺序；setNextRequest 按 requestId 优先、名称回退；旧别名 warning；前后跳转/循环有界；null 正常提前停止且不推进迭代。",
+      "fixtures": [
+        "FLOW-01",
+        "FLOW-02",
+        "FLOW-03",
+        "CONFIG-03"
+      ],
+      "futureChecks": [
+        "next_request_not_found-keeps-default-cursor",
+        "null-after-failed-assertion-exits-1",
+        "legacy-alias-warning-once-per-run"
+      ]
+    },
+    {
+      "id": "RUN-CANCEL-TERMINAL",
+      "description": "单一终态；取消在途/延迟/重试间隙生效，取消优先 3，迟到事件忽略，无成功历史/半成品。",
+      "fixtures": [
+        "ERR-03"
+      ],
+      "futureChecks": [
+        "cancel-during-delay-materializes-all-remaining-skipped",
+        "double-cancel-and-late-events-ignored",
+        "cancel-during-transport-interrupts-stream-and-cleans-temp",
+        "cancel-after-sealing-ignored"
+      ]
+    },
+    {
+      "id": "RUN-LIMITS",
+      "description": "配置错误先于执行；12 项计划默认值与范围；静态/动态用例上限、运行墙钟、脚本/断言/响应/报告/历史硬上限。",
+      "fixtures": [
+        "CONFIG-01",
+        "CONFIG-02",
+        "CONFIG-03",
+        "CONFIG-04",
+        "ERR-02"
+      ],
+      "futureChecks": [
+        "time-limit-marks-inflight-error-and-rest-skipped",
+        "looping-flow-stops-at-10000-executed-cases",
+        "report-16MiB-limit-is-exit-4",
+        "http-300MiB-hard-limit-response-read"
+      ]
+    },
+    {
+      "id": "RUN-REPORT-SCHEMA",
+      "description": "JSON report/v1 必填字段、摘要、稳定顺序/ID、完整响应 bytes+sha256、预览省略原因；JUnit 映射和 properties；schema 向后兼容。",
+      "fixtures": [
+        "VAR-01",
+        "ASSERT-01",
+        "ASSERT-02",
+        "ERR-01",
+        "ERR-02",
+        "ERR-03",
+        "FLOW-01",
+        "FLOW-02",
+        "FLOW-03",
+        "FLOW-04",
+        "REPORT-01",
+        "REPORT-02",
+        "REPORT-03",
+        "REPORT-04"
+      ],
+      "futureChecks": [
+        "json-report-required-fields-null-defaults",
+        "junit-well-formed-xml-escaping-and-suite-properties",
+        "summary-only-stdout-does-not-change-report-files",
+        "stdout-progress-cap-4MiB-and-no-bodies"
+      ]
+    },
+    {
+      "id": "RUN-OUTCOME-EXIT",
+      "description": "精确退出码 0/1/2/3/4 及优先级；bail/limits failed；配置拒绝 2；取消 3；报告/内部/持久化失败 4；报告写失败不能返回 0。",
+      "fixtures": [
+        "ASSERT-01",
+        "ASSERT-02",
+        "ERR-01",
+        "ERR-02",
+        "ERR-03",
+        "FLOW-01",
+        "FLOW-02",
+        "FLOW-03",
+        "FLOW-04",
+        "REPORT-01",
+        "REPORT-02",
+        "REPORT-03",
+        "REPORT-04",
+        "CONFIG-01",
+        "CONFIG-02",
+        "CONFIG-03",
+        "CONFIG-04"
+      ],
+      "futureChecks": [
+        "report-sink-rename-failure-cleans-temp-and-exits-4",
+        "cancelled-run-report-still-written-with-exit-3",
+        "multi-report-one-target-fails-exits-4",
+        "internal-error-overrides-passed-to-exit-4"
+      ]
+    },
+    {
+      "id": "RUN-PRIVACY",
+      "description": "秘密字面量/percent/base64/base64url/json 转义变体统一擦除；先脱敏后截断；secret_read taint 省略预览并替换该尝试自由文本；报告/stdout/stderr 无原始秘密。",
+      "fixtures": [
+        "REPORT-01",
+        "REPORT-02",
+        "REPORT-03"
+      ],
+      "futureChecks": [
+        "tainted-script-warnings-replaced-and-no-preview",
+        "assertion-name-error-secret-prefix-before-truncation",
+        "secret-values-in-other-scopes-auth-derived-and-proxy",
+        "serialized-output-scans-all-variants"
+      ]
+    },
+    {
+      "id": "RUN-SECURITY-DEFAULTS",
+      "description": "CLI 默认不继承 shell 环境/代理/系统凭据；加载/导入/校验/dry-run 不执行脚本不联网；无远程脚本/插件拉取；沙箱无 fs/网络/进程/require，pm.sendRequest 拒绝。",
+      "fixtures": [],
+      "futureChecks": [
+        "cli-env-token-and-proxy-env-ignored-unless-explicit",
+        "import-and-dry-run-never-run-scripts-or-network",
+        "quickjs-sandbox-denies-fs-network-process-require",
+        "pm-sendRequest-rejected-and-reportless"
+      ]
+    },
+    {
+      "id": "RUN-RESOURCE-HISTORY",
+      "description": "Runner 不写交互式 history；GUI 最近运行仅 50 条非敏感摘要；报告/响应/临时文件清理；完成后释放正文。",
+      "fixtures": [],
+      "futureChecks": [
+        "gui-history-at-most-50-summary-entries-and-no-interactive-history-writes",
+        "terminal-cleanup-removes-temp-response-and-report-files",
+        "large-response-not-retained-after-case-finalizes"
+      ]
+    }
+  ],
+  "futureChecks": [
+    {
+      "id": "kernel-parity-golden-driver",
+      "requirement": "RUN-KERNEL-PARITY",
+      "slice": "kernel"
+    },
+    {
+      "id": "gui-runner-command-uses-kernel",
+      "requirement": "RUN-KERNEL-PARITY",
+      "slice": "kernel"
+    },
+    {
+      "id": "cli-run-uses-kernel-without-webview-or-node",
+      "requirement": "RUN-KERNEL-PARITY",
+      "slice": "kernel"
+    },
+    {
+      "id": "explicit-persist-script-writes-true-commits-delta",
+      "requirement": "RUN-VARIABLES",
+      "slice": "kernel"
+    },
+    {
+      "id": "explicit-persist-script-writes-failure-is-exit-4",
+      "requirement": "RUN-VARIABLES",
+      "slice": "kernel"
+    },
+    {
+      "id": "pm-variables-never-persisted",
+      "requirement": "RUN-VARIABLES",
+      "slice": "kernel"
+    },
+    {
+      "id": "case-id-percent-encoding-unicode-and-delimiters",
+      "requirement": "RUN-CASE-IDENTITY",
+      "slice": "kernel"
+    },
+    {
+      "id": "display-name-change-does-not-change-id",
+      "requirement": "RUN-CASE-IDENTITY",
+      "slice": "kernel"
+    },
+    {
+      "id": "retry-maxAttempts-5-bound",
+      "requirement": "RUN-RETRY-BAIL",
+      "slice": "kernel"
+    },
+    {
+      "id": "pre-request-error-does-not-send-http",
+      "requirement": "RUN-RETRY-BAIL",
+      "slice": "kernel"
+    },
+    {
+      "id": "retry-error-final-no-write-commit",
+      "requirement": "RUN-RETRY-BAIL",
+      "slice": "kernel"
+    },
+    {
+      "id": "next_request_not_found-keeps-default-cursor",
+      "requirement": "RUN-FLOW",
+      "slice": "kernel"
+    },
+    {
+      "id": "null-after-failed-assertion-exits-1",
+      "requirement": "RUN-FLOW",
+      "slice": "kernel"
+    },
+    {
+      "id": "legacy-alias-warning-once-per-run",
+      "requirement": "RUN-FLOW",
+      "slice": "kernel"
+    },
+    {
+      "id": "cancel-during-delay-materializes-all-remaining-skipped",
+      "requirement": "RUN-CANCEL-TERMINAL",
+      "slice": "kernel"
+    },
+    {
+      "id": "double-cancel-and-late-events-ignored",
+      "requirement": "RUN-CANCEL-TERMINAL",
+      "slice": "kernel"
+    },
+    {
+      "id": "cancel-during-transport-interrupts-stream-and-cleans-temp",
+      "requirement": "RUN-CANCEL-TERMINAL",
+      "slice": "kernel"
+    },
+    {
+      "id": "cancel-after-sealing-ignored",
+      "requirement": "RUN-CANCEL-TERMINAL",
+      "slice": "kernel"
+    },
+    {
+      "id": "time-limit-marks-inflight-error-and-rest-skipped",
+      "requirement": "RUN-LIMITS",
+      "slice": "kernel/report/ui"
+    },
+    {
+      "id": "looping-flow-stops-at-10000-executed-cases",
+      "requirement": "RUN-LIMITS",
+      "slice": "kernel/report/ui"
+    },
+    {
+      "id": "report-16MiB-limit-is-exit-4",
+      "requirement": "RUN-LIMITS",
+      "slice": "kernel/report/ui"
+    },
+    {
+      "id": "http-300MiB-hard-limit-response-read",
+      "requirement": "RUN-LIMITS",
+      "slice": "kernel/report/ui"
+    },
+    {
+      "id": "json-report-required-fields-null-defaults",
+      "requirement": "RUN-REPORT-SCHEMA",
+      "slice": "report"
+    },
+    {
+      "id": "junit-well-formed-xml-escaping-and-suite-properties",
+      "requirement": "RUN-REPORT-SCHEMA",
+      "slice": "report"
+    },
+    {
+      "id": "summary-only-stdout-does-not-change-report-files",
+      "requirement": "RUN-REPORT-SCHEMA",
+      "slice": "report"
+    },
+    {
+      "id": "stdout-progress-cap-4MiB-and-no-bodies",
+      "requirement": "RUN-REPORT-SCHEMA",
+      "slice": "report"
+    },
+    {
+      "id": "report-sink-rename-failure-cleans-temp-and-exits-4",
+      "requirement": "RUN-OUTCOME-EXIT",
+      "slice": "report/cli"
+    },
+    {
+      "id": "cancelled-run-report-still-written-with-exit-3",
+      "requirement": "RUN-OUTCOME-EXIT",
+      "slice": "report/cli"
+    },
+    {
+      "id": "multi-report-one-target-fails-exits-4",
+      "requirement": "RUN-OUTCOME-EXIT",
+      "slice": "report/cli"
+    },
+    {
+      "id": "internal-error-overrides-passed-to-exit-4",
+      "requirement": "RUN-OUTCOME-EXIT",
+      "slice": "report/cli"
+    },
+    {
+      "id": "tainted-script-warnings-replaced-and-no-preview",
+      "requirement": "RUN-PRIVACY",
+      "slice": "kernel/report"
+    },
+    {
+      "id": "assertion-name-error-secret-prefix-before-truncation",
+      "requirement": "RUN-PRIVACY",
+      "slice": "kernel/report"
+    },
+    {
+      "id": "secret-values-in-other-scopes-auth-derived-and-proxy",
+      "requirement": "RUN-PRIVACY",
+      "slice": "kernel/report"
+    },
+    {
+      "id": "serialized-output-scans-all-variants",
+      "requirement": "RUN-PRIVACY",
+      "slice": "kernel/report"
+    },
+    {
+      "id": "cli-env-token-and-proxy-env-ignored-unless-explicit",
+      "requirement": "RUN-SECURITY-DEFAULTS",
+      "slice": "cli/loader/sandbox"
+    },
+    {
+      "id": "import-and-dry-run-never-run-scripts-or-network",
+      "requirement": "RUN-SECURITY-DEFAULTS",
+      "slice": "cli/loader/sandbox"
+    },
+    {
+      "id": "quickjs-sandbox-denies-fs-network-process-require",
+      "requirement": "RUN-SECURITY-DEFAULTS",
+      "slice": "cli/loader/sandbox"
+    },
+    {
+      "id": "pm-sendRequest-rejected-and-reportless",
+      "requirement": "RUN-SECURITY-DEFAULTS",
+      "slice": "cli/loader/sandbox"
+    },
+    {
+      "id": "gui-history-at-most-50-summary-entries-and-no-interactive-history-writes",
+      "requirement": "RUN-RESOURCE-HISTORY",
+      "slice": "report/ui"
+    },
+    {
+      "id": "terminal-cleanup-removes-temp-response-and-report-files",
+      "requirement": "RUN-RESOURCE-HISTORY",
+      "slice": "report/ui"
+    },
+    {
+      "id": "large-response-not-retained-after-case-finalizes",
+      "requirement": "RUN-RESOURCE-HISTORY",
+      "slice": "report/ui"
+    }
+  ]
+}
