@@ -23,8 +23,13 @@ export function CommandPalette() {
   if (!open) return null;
 
   const run = (action: () => void) => {
-    setOpen(false);
-    action();
+    try {
+      // 弹窗目标须先通过 store 守卫并原子替换面板（打开目标同时关闭面板）；
+      // 若先 setOpen(false)，面板层尚未卸载且 commandOpen 已为 false，守卫会丢弃目标弹窗。
+      action();
+    } finally {
+      setOpen(false);
+    }
   };
 
   return (

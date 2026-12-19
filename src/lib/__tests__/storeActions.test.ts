@@ -474,7 +474,7 @@ describe("single-flight destructive actions and dialog guard", () => {
     expect(mocks.clearHistory).toHaveBeenCalledTimes(2);
   });
 
-  it("returns null for a duplicate restore and reloads backups after success", async () => {
+  it("returns skipped for a duplicate restore and reloads backups after success", async () => {
     const result = { backup: "dup.db", preRestoreBackup: "pre-restore-dup.db" };
     let release!: (value: typeof result) => void;
     const gate = new Promise<typeof result>((resolve) => {
@@ -538,6 +538,41 @@ describe("single-flight destructive actions and dialog guard", () => {
       expect(useAppStore.getState().settingsOpen).toBe(false);
     } finally {
       remove();
+    }
+  });
+
+  it("keeps command palette modal targets open after the palette closes in the real run order", () => {
+    const targets = [
+      ["setSettingsOpen", "settingsOpen"],
+      ["setEnvOpen", "envOpen"],
+      ["setImportOpen", "importOpen"],
+      ["setCodeOpen", "codeOpen"],
+      ["setWsOpen", "wsOpen"],
+    ] as const;
+    useAppStore.setState({
+      commandOpen: false,
+      settingsOpen: false,
+      envOpen: false,
+      importOpen: false,
+      codeOpen: false,
+      wsOpen: false,
+    });
+    const remove = pushDialogLayer(Symbol("command-palette"));
+    try {
+      for (const [setter, field] of targets) {
+        useAppStore.setState({ commandOpen: true });
+        useAppStore.getState()[setter](true);
+        expect(useAppStore.getState().commandOpen).toBe(false);
+        expect(useAppStore.getState()[field]).toBe(true);
+        // CommandPalette.run() 在 action 返回后的 finally 中仍会关闭一次面板层。
+        useAppStore.getState().setCommandOpen(false);
+        expect(useAppStore.getState().commandOpen).toBe(false);
+        expect(useAppStore.getState()[field]).toBe(true);
+        useAppStore.getState()[setter](false);
+      }
+    } finally {
+      remove();
+      useAppStore.setState({ commandOpen: false, settingsOpen: false, envOpen: false, importOpen: false, codeOpen: false, wsOpen: false });
     }
   });
 

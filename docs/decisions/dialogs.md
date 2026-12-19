@@ -32,9 +32,16 @@
 
 ## v0.2.9 栈顶契约与结果语义
 
-- `dialogStack` 按实际栈序动态计算 z-index 并通知订阅弹窗；普通弹窗以 50、命令面板 60、确认 70 为基准，任何时刻栈顶最高。不再仅依赖固定 z 常量。
+- `dialogStack` 按实际栈序动态计算 z-index 并通知订阅弹窗：基准为 `50 + 10 × index`（首个弹窗 50，其后每层 +10），不再有按弹窗类型设定的固定基准；命令面板和确认框通常位于上层，是因为它们后打开且已有弹窗时其他入口不得抢占，并非各自持有独立常量。
 - `Modal` 清理时优先恢复 `previousFocus`（即使原触发元素在父弹窗内部），`canRestoreFocus` 检查 connected、可见性（非零 clientRects/布局框）、未 disabled/aria-disabled、非 `body`；不可恢复时回退到剩余栈顶弹窗的面板焦点，再回退 `main[data-app-main]`。
-- 所有弹窗打开入口（设置/环境/导入/旧历史/冲突/关闭未保存提示/toast“查看”）在已有弹窗层时拒绝打开；命令面板只能在无弹窗状态打开，确认队列仍由 `ConfirmProvider` 单独处理。
+- `store` 的设置/环境/导入/代码/WebSocket 弹窗 setter 在已有弹窗层时拒绝打开（命令面板自身仍打开时只允许原子替换成目标弹窗）；命令面板只能在无弹窗状态打开，确认队列仍由 `ConfirmProvider` 单独处理。README 与验证记录中“全部入口均守卫”的表述已按此范围纠正。
 - 全局快捷键抽离为 `handleAppShortcut`：Ctrl+K/S/Enter/T/W 在任何弹窗打开时仍 `preventDefault`，但不执行应用动作。
 - 破坏性 store 动作返回 `success`/`failed`/`skipped`；`clearHistory`、`deleteCollection`/`deleteRequest`/`deleteEnvironment`、`restoreBackup`/`deleteBackup`/`resetData`、旧历史处置使用单飞且备份恢复/删除/重置为全局互斥键；UI 仅在成功时清空草稿/选中，失败保留内容。
 - 测试覆盖：Modal 嵌套焦点/回退/动态 z、Confirm 队列、EnvironmentDialog 失败保留草稿、singleFlight 并发、shortcuts、dialogStack、store 结果语义；E2E 覆盖弹窗内 Ctrl+T 守卫、嵌套弹窗 z-index 与焦点回到行内触发按钮。
+
+## v0.2.10 命令面板顺序与首帧/回退修正
+
+- `CommandPalette.run()` 改为先调用 `action()`、在 `finally` 中关闭面板：弹窗命令执行时 `commandOpen` 仍为 `true`，store 守卫原子地置 `commandOpen=false` 并打开目标弹窗，随后 `setOpen(false)` 幂等；新建请求、打开请求和主题切换仍以动作效果为准，面板均会关闭。不依赖延时或微任务猜测卸载时机。
+- `dialogStack` 导出 `getNextDialogZIndex()`（`50 + 10 × 当前层数`）；`Modal` 以 `useState(getNextDialogZIndex)` 初始化，首帧提交的 z-index 即为当前栈顶值，后续层级变化由订阅同步。
+- `Modal` 统一 `focusTarget(panel)`：在 `[data-autofocus]` 中只接受仍可恢复焦点的元素（复用 `canRestoreFocus`，排除 disabled/aria-disabled/aria-hidden/inert/不可见/已脱离），找不到时回退到 `focusableElements(panel)[0]`，最后回退面板本身。打开自动聚焦、嵌套关闭回退、恢复主区域前的 `focusPanel` 均使用该函数。
+- 测试覆盖：`dialogStack` 断言 `getNextDialogZIndex` 随栈深/释放变化；`storeActions` 与新增 `CommandPalette` 组件测试按真实顺序验证三条弹窗命令以及新建请求、打开请求、主题切换（真实 `Modal` + cmdk）；`Modal` 新增首帧 z（子布局效应先于父级更新观察到）、禁用 autofocus 回退、父弹窗 autofocus 禁用后的回退三项；E2E 增加 Ctrl+K 设置/环境/导入路径。

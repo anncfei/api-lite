@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getDialogDepth,
+  getNextDialogZIndex,
   getDialogZIndex,
   getTopDialogPanel,
   isTopDialogLayer,
@@ -60,22 +61,29 @@ describe("dialogStack", () => {
     const second = Symbol("second");
     const third = Symbol("third");
     const panel = { id: "top-panel" } as unknown as HTMLElement;
+    expect(getNextDialogZIndex()).toBe(50);
     const disposeFirst = pushDialogLayer(first);
+    expect(getNextDialogZIndex()).toBe(60);
     const disposeSecond = pushDialogLayer(second);
+    expect(getNextDialogZIndex()).toBe(70);
     const disposeThird = pushDialogLayer(third, panel);
+    expect(getNextDialogZIndex()).toBe(80);
     expect(getDialogZIndex(first)).toBe(50);
     expect(getDialogZIndex(second)).toBe(60);
     expect(getDialogZIndex(third)).toBe(70);
     expect(getTopDialogPanel()).toBe(panel);
 
     disposeSecond();
+    expect(getNextDialogZIndex()).toBe(70);
     expect(getDialogZIndex(first)).toBe(50);
     expect(getDialogZIndex(third)).toBe(60);
     expect(getDialogZIndex(second)).toBeNull();
     expect(getTopDialogPanel()).toBe(panel);
     disposeThird();
+    expect(getNextDialogZIndex()).toBe(60);
     disposeFirst();
     expect(getDialogDepth()).toBe(0);
+    expect(getNextDialogZIndex()).toBe(50);
     expect(getTopDialogPanel()).toBeNull();
   });
 
