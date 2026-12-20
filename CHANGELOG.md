@@ -2,11 +2,13 @@
 
 ## [Unreleased]
 
-v0.3.0 首个实施切片：共享执行契约 ADR 与 contract-only golden fixtures。本切片不交付 Runner/CLI 用户功能，不改 Rust 源码、数据库 schema 或版本号，不发布安装包。
+v0.3.0 进行中（未发布，不对外提供 Runner/CLI 入口）：先合入共享执行契约 ADR 与 contract-only golden fixtures，随后落地共享执行内核第一切片。版本号保持 0.2.10，不改数据库 schema，不构建或发布安装包。
 
+- **内核第一切片（2026-12-21）**：新增 `src-tauri/src/runner.rs`，由真实 Rust 内核与现有 QuickJS 沙箱执行计划校验、四层变量/tombstone/模板解析（最多 10 层）、method/url/headers 请求构造与预请求脚本改写、断言捕获、当次尝试隔离与最终尝试提交、重试重置、`bail`/取消后的 skipped 物化、稳定 ID、内存结果/摘要与退出码 0/1/2/3，以及私有响应摘要/显式捕获预览的基础脱敏。新增 `src-tauri/tests/runner_contract.rs` 7 项集成测试：通过 mock 传输与固定时钟启用 `VAR-01`、`ASSERT-01/02`、`ERR-01/02` 及 `CONFIG-01–04`，并覆盖模板环、重试作用域隔离、bail、默认值与错误路径零请求；`junit`、`reportCommitted`、`persistenceMutations` 不在本切片观察范围。**尚未接入 UI/CLI 或写报告；`setNextRequest`、`delayMs`/`runTimeoutMs` 执行期强制、完整请求 body/auth/cookie、taint 自由文本统一脱敏、持久化与报告序列化仍待后续切片。**
+- **契约与夹具首切片（2026-12-20 已合并）**：
 - 新增 `docs/decisions/runner.md`：确定 GUI/CLI 共享执行内核的职责边界、确定性用例/断言 ID、变量作用域与失败回滚、迭代/`setNextRequest`/失败策略/单飞顺序模型、取消终态、JSON/JUnit 报告字段与摘要/截断/hash、稳定退出码 0–4、秘密脱敏/taint、资源硬上限，以及脚本/CLI 的安全默认值与后续切片映射。
 - 新增 `tests/fixtures/runner/`：6 个 suite、18 个场景、12 个需求编号、41 项 future checks；`README.md` 规定夹具 schema、逐层部分匹配与数组精确匹配语义，行为覆盖变量优先级、断言、失败/取消/重试/bail/迭代、报告写盘失败与合成 sentinel 脱敏，以及 `NO_CASES`、`PLAN_TOO_LARGE`、`UNSUPPORTED_CONCURRENCY`、`INVALID_PLAN` 四类配置拒绝。
-- 新增 `src/lib/__tests__/runnerContract.test.ts` 4 项契约数据自检：manifest/fixture 双向需求映射、脚本数据可解析、拒绝向量零副作用与运行时摘要/JUnit 派生一致性、REPORT-03 期望输出不含合成秘密。前端单测增至 125（17 个文件），总测试 255（Web 125 + Rust 114 + E2E 16）。
+- 新增 `src/lib/__tests__/runnerContract.test.ts` 4 项契约数据自检：manifest/fixture 双向需求映射、脚本数据可解析、拒绝向量零副作用与运行时摘要/JUnit 派生一致性、REPORT-03 期望输出不含合成秘密。前端单测为 125（17 个文件）；加入内核集成测试后总测试 262（Web 125 + Rust 114 单测 + 7 项内核契约集成测试 + E2E 16）。
 
 ## [0.2.10] - 2026-12-19
 

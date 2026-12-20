@@ -3,6 +3,24 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 共享执行内核第一切片
+
+日期：2026-12-21（Asia/Shanghai）
+
+状态：**未发布，仅库内内核与测试**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未接入 Tauri 命令、CLI、GUI Runner 或报告写出。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | 新增 `src-tauri/src/runner.rs`；`src-tauri/src/lib.rs` 导出 `runner` 模块；`src-tauri/src/privacy.rs` 导出 `scrub_secret_text` 供预览基础脱敏复用 |
+| 内核契约集成测试 | 新增 `src-tauri/tests/runner_contract.rs` 7 项全部通过：5 项测试函数分别以真实内核启用 `VAR-01`、`ASSERT-01`、`ASSERT-02`、`ERR-01`、`ERR-02`（请求/响应走确定性 mock 传输），并启用 `CONFIG-01`–`CONFIG-04` 验证配置拒绝；另覆盖模板环/未知占位符、重试作用域隔离与仅最终断言计数、`bail` 后 skipped 物化、默认值与捕获预览开关 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 114 个库单测 + 7 个内核契约集成测试 = 121（另 main 0、doc 0）；Vite 生产构建成功。加 E2E 16 项共 262 项测试通过；18 个契约场景中仍只有上述 5 个行为场景与 4 个配置拒绝被内核测试启用，41 项 future checks 不整体计为通过 |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过 |
+| E2E 回归 | 启动已安装的 v0.2.10 并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16 条既有链路）；测试后停止进程。此结果只证明既有桌面功能未回归，不证明本切片内核已接入应用 |
+| 实现边界 | `execute_plan` 是库 API：覆盖计划/快照校验、变量优先级/tombstone/最多 10 层模板、method/url/headers 构造与预脚本改写、真实 QuickJS 脚本断言与取消/错误、当次尝试隔离与最终提交、重试、bail、稳定 ID、内存 `RunResult`/摘要/退出码 0/1/2/3 和响应摘要/基础预览脱敏。`RunnerTransport`、`RunnerClock`、`CancellationToken` 可注入；内核契约测试无真实网络请求 |
+| 未交付/注意事项 | 尚无 body/auth/cookie/动态变量完整请求构造；无 `setNextRequest`、`delayMs` 实际等待或 `runTimeoutMs` 执行期截止（当前仅入口校验，不应作为已生效超时）；`persistScriptWrites=true` 显式拒绝；无 tainted 自由文本统一替换、warnings、最近运行摘要、JSON/JUnit 序列化/报告文件、`reportCommitted`、CLI 安全输出或 GUI 集成。测试匹配器显式跳过 `junit`、`reportCommitted`、`persistenceMutations`，不把夹具期望当作已实现 |
+
+本切片是 v0.3.0 的首个内核实现增量，不是完整 ADR-0005 验收，不创建 tag、不构建或上传安装包。
+
 ## 未发布切片：v0.3.0 执行契约 ADR 与 fixtures
 
 日期：2026-12-20（Asia/Shanghai）
