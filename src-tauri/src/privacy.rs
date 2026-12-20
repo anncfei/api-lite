@@ -69,6 +69,14 @@ fn scrub_string(text: &mut String, replacements: &[String]) {
     }
 }
 
+/// Scrub the literal/encoded variants of marked secret values from an
+/// in-memory text (used by the Runner kernel before any preview is retained).
+pub fn scrub_secret_text(text: &str, secret_values: &[String]) -> String {
+    let mut out = text.to_string();
+    scrub_string(&mut out, &replacements(secret_values));
+    out
+}
+
 fn scrub_value(value: &mut Value, replacements: &[String]) {
     match value {
         Value::String(text) => scrub_string(text, replacements),

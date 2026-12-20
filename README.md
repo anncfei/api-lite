@@ -127,7 +127,7 @@ npm run release
 
 ```powershell
 npm run test:web       # 125 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具）
-npm run test:rust      # 114 个 Rust 单测（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份）
+npm run test:rust      # 114 个 Rust 单测 + 7 个 Runner 内核契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
@@ -141,7 +141,7 @@ E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，
 - 未签名安装包会触发 SmartScreen；生产发布建议配置 Authenticode。
 - 仅 Windows x64。
 - 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
-- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3、Runner 尚未实现（v0.3.0 首个切片仅合入执行契约 ADR 与 contract-only fixtures，不代表已有 Runner/CLI）。
+- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现，Runner/CLI 尚无用户入口或报告输出。v0.3.0 的未发布内核第一切片只提供库内 `execute_plan` 与测试（method/url/headers、脚本断言、重试/失败/取消的内存结果）；body/auth/cookie、`setNextRequest`、`delayMs`/`runTimeoutMs` 执行期等待或截止、持久化与 JSON/JUnit 落盘尚未实现，不得把当前构建当作可用 Runner。
 - 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
 
 ## 目录
@@ -157,7 +157,7 @@ src-tauri/               Rust 后端
   tauri.test.conf.json   本地更新测试覆盖
 scripts/                 开发/构建/发布/更新服务
 tests/e2e/               真实窗口 E2E
-tests/fixtures/runner/    v0.3.0 执行契约数据夹具（contract-only，尚无可执行 Runner）
+tests/fixtures/runner/    v0.3.0 执行契约夹具；内核集成测试启用 VAR-01、ASSERT-01/02、ERR-01/02、CONFIG-01–04
 docs/                    更新与架构说明
 shots/                   README 主界面截图（其余为 E2E 运行产物，不入库）
 ```
