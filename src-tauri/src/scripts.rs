@@ -1,4 +1,4 @@
-use crate::models::{ScriptOutcome, TestResult};
+use crate::models::{ScriptOutcome, ScriptRunnerControl, TestResult};
 use rquickjs::{Context, Function, Object, Runtime};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,6 +102,9 @@ const PRELUDE_TEMPLATE: &str = r#"(function (__chaiApi) {
   var __logs = [];
   var __tests = [];
   var __secretRead = false;
+  var __nextRequestSet = false;
+  var __nextRequest = null;
+  var __legacyPostmanUsed = false;
   var __secretValues = [];
   var __rawSecrets = __parse(__APILITE_SECRETS__);
   if (__isArray(__rawSecrets)) {
@@ -217,6 +220,14 @@ const PRELUDE_TEMPLATE: &str = r#"(function (__chaiApi) {
     error: function () { __log(arguments); }
   });
 
+  function __setNextRequest(value) {
+    if (value !== null && (typeof value !== "string" || value.length === 0)) {
+      throw new __Error("setNextRequest 需要一个非空字符串或 null");
+    }
+    __nextRequestSet = true;
+    __nextRequest = value;
+  }
+
   var __pm = __freeze({
     request: __requestData,
     response: __responseData,
@@ -237,6 +248,17 @@ const PRELUDE_TEMPLATE: &str = r#"(function (__chaiApi) {
     },
     sendRequest: function () {
       return __reject(new __Error("pm.sendRequest 暂不支持，将在后续版本提供"));
+    },
+    execution: __freeze({
+      setNextRequest: function (value) {
+        __setNextRequest(value);
+      }
+    })
+  });
+  var __legacyPostman = __freeze({
+    setNextRequest: function (value) {
+      __legacyPostmanUsed = true;
+      return __setNextRequest(value);
     }
   });
 
@@ -251,6 +273,7 @@ const PRELUDE_TEMPLATE: &str = r#"(function (__chaiApi) {
   __installGlobal("pm", __pm);
   __installGlobal("console", __console);
   __installGlobal("chai", __chai);
+  __installGlobal("postman", __legacyPostman);
 
   function __run(userCode) {
     var fn = __Function(userCode);
@@ -271,7 +294,12 @@ const PRELUDE_TEMPLATE: &str = r#"(function (__chaiApi) {
       removedCollectionVars: __keys(__removed.collection),
       removedGlobalVars: __keys(__removed.globals),
       error: null,
-      secretRead: __secretRead
+      secretRead: __secretRead,
+      runnerControl: (__nextRequestSet || __legacyPostmanUsed) ? {
+        nextRequestSet: __nextRequestSet,
+        nextRequest: __nextRequest,
+        legacyPostmanApi: __legacyPostmanUsed
+      } : null
     });
   }
 
@@ -404,6 +432,30 @@ fn parse_outcome(raw: &str) -> ScriptOutcome {
             .get("secretRead")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+        runner_control: value.get("runnerControl").and_then(|control| {
+            if control.is_null() {
+                return None;
+            }
+            let legacy_postman_api = control
+                .get("legacyPostmanApi")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let next_request_set = control
+                .get("nextRequestSet")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !next_request_set && !legacy_postman_api {
+                return None;
+            }
+            Some(ScriptRunnerControl {
+                next_request_set,
+                next_request: control
+                    .get("nextRequest")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                legacy_postman_api,
+            })
+        }),
     }
 }
 
@@ -491,6 +543,7 @@ pub fn execute_with_secrets_cancellable(
         warnings: Vec::new(),
         error: None,
         secret_read: false,
+        runner_control: None,
     };
 
     if cancel.map(CancellationToken::is_cancelled).unwrap_or(false) {
