@@ -3,6 +3,25 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 内核切片 B（流程控制、时间/取消守卫与迭代语义）
+
+日期：2026-12-22（Asia/Shanghai）
+
+状态：**未发布，仅库内内核与测试**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未接入 Tauri 命令、CLI、GUI Runner 或报告写出。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | `src-tauri/src/runner.rs`：内核游标执行、`delayMs`/`runTimeoutMs` 真实等待与截止、取消/超时优先级、运行时用例上限、结构化 warnings；`src-tauri/src/scripts.rs`：QuickJS prelude 新增 `pm.execution.setNextRequest` 与旧别名 `postman.setNextRequest`；`src-tauri/src/models.rs`：`ScriptOutcome.runner_control`（`serde(skip)`，不改变现有交互式脚本结果）；`src-tauri/src/http.rs` 仅补测试 fixture 字段 |
+| 集成测试 | `src-tauri/tests/runner_contract.rs` 共 15 项全部通过；相比切片 A 新增 8 项：延迟只在用例之间等待且预算可在间隙停止、运行时 10000 用例上限、重试间隙显式取消不发送下一次、真实时钟在途超时、真实时钟在途取消、失败重试丢弃其流程且后续尝试可覆盖预请求流程、未知流程目标记控制错误并保留默认游标、bail 优先于主动 stop 并跳过全部剩余迭代 |
+| 夹具覆盖 | 18 个场景中启用 10 个行为场景（`VAR-01`、`ASSERT-01/02`、`ERR-01/02/03`、`FLOW-01`–`FLOW-04`）与 4 个配置拒绝（`CONFIG-01`–`CONFIG-04`）；4 个 `REPORT-*` 场景仍未启用。41 项 future checks 不整体计为通过 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 114 个库单测 + 15 个内核契约集成测试 = 129（另 main 0、doc 0）；Vite 生产构建成功。加 E2E 16 项共 270 项通过 |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`scripts/with-msvc.ps1` 环境下的 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets` exit 0，日志无 warning/error（未追加 `-D warnings`） |
+| E2E 回归 | 本机 WebView2 159.0.4402.72 忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`；临时在 `src-tauri/tauri.conf.json` 的 main 窗口添加 `additionalBrowserArgs: "--remote-debugging-port=9222"`，以 `npm run dev` 启动包含本切片的 debug 构建，CDP 9222 可用后运行 `npm run test:e2e` 输出 `E2E_OK`（16/16 既有链路）。临时配置已还原、未提交，进程已停止。此结果针对 dev 构建，不是已安装的 v0.2.10 安装包，也不证明切片 B 已接入桌面 UI |
+| 已实现范围 | `setNextRequest(string|null)`：requestId 精确优先、唯一显示名回退；未知/歧义目标报 `next_request_not_found`/`next_request_ambiguous` 控制错误并保留默认游标，`null` 以 `next_request_stop` 正常提前结束，重访递增 occurrence；失败尝试的流程被丢弃，最终通过/失败的尝试才生效；旧 `postman.setNextRequest` 别名每次运行一条 `legacy_postman_api` 警告。`delayMs` 经可注入 `RunnerClock::wait_ms` 在用例之间等待（首条前/末条后不等待），`runTimeoutMs` 覆盖等待与在途请求；`SystemClock` 的 `RunDeadlineGuard` 以可停止的截止守卫中断在途运行，超时为 `run_time_limit`、剩余 skipped，显式取消优先并返回 3。执行循环达到 10000 用例后以 `case_limit`/退出码 1 终止 |
+| 未交付/注意事项 | 仍无完整 body/auth/cookie/动态变量请求构造；无 taint 自由文本统一 `[REDACTED: secret read]`；无 warnings 之外的完整报告输出、最近运行摘要、JSON/JUnit 序列化/落盘、`reportCommitted`、`persistScriptWrites` 或 GUI/CLI 入口。匹配器仍显式跳过 `junit`、`reportCommitted`、`persistenceMutations`，不把夹具期望当作已实现 |
+
+本切片是 v0.3.0 的第二个内核实现增量，不是完整 ADR-0005 验收，不创建 tag、不构建或上传安装包。
+
 ## 未发布切片：v0.3.0 共享执行内核第一切片
 
 日期：2026-12-21（Asia/Shanghai）

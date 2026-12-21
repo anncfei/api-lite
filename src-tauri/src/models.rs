@@ -284,6 +284,18 @@ pub struct ScriptOutcome {
     pub error: Option<String>,
     #[serde(default)]
     pub secret_read: bool,
+    /// Internal runner hand-off. Kept out of the script result serialized to
+    /// the existing interactive request UI, which does not implement execution
+    /// flow control yet.
+    #[serde(skip)]
+    pub runner_control: Option<ScriptRunnerControl>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptRunnerControl {
+    pub next_request_set: bool,
+    pub next_request: Option<String>,
+    pub legacy_postman_api: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

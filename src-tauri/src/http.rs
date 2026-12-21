@@ -1214,6 +1214,7 @@ mod tests {
             warnings: Vec::new(),
             error: None,
             secret_read: false,
+            runner_control: None,
         }
     }
 

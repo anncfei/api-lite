@@ -8,7 +8,9 @@
 //! model was produced in memory.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -274,6 +276,33 @@ pub trait RunnerTransport {
 /// use [`SystemClock`].
 pub trait RunnerClock {
     fn now_ms(&self) -> u64;
+
+    /// Wait for `duration_ms` of run time. Return `false` if `cancel` was
+    /// cancelled before the wait completed. The default performs a real wait;
+    /// deterministic tests override this to advance a virtual clock.
+    fn wait_ms(&self, duration_ms: u64, cancel: &CancellationToken) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(duration_ms);
+        loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            thread::sleep((deadline - now).min(Duration::from_millis(10)));
+        }
+    }
+
+    /// Arm the run wall-clock deadline. The default clock has no background
+    /// timer; callers still get deterministic boundary checks via `now_ms`.
+    fn arm_deadline(
+        &self,
+        _deadline_ms: u64,
+        _cancel: &CancellationToken,
+    ) -> Option<RunDeadlineGuard> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -285,6 +314,58 @@ impl RunnerClock for SystemClock {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0)
+    }
+
+    fn arm_deadline(
+        &self,
+        deadline_ms: u64,
+        cancel: &CancellationToken,
+    ) -> Option<RunDeadlineGuard> {
+        let now = self.now_ms();
+        if deadline_ms <= now {
+            cancel.cancel();
+            return None;
+        }
+        let remaining = Duration::from_millis(deadline_ms - now);
+        let signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_signal = Arc::clone(&signal);
+        let worker_cancel = cancel.clone();
+        let worker = thread::Builder::new()
+            .name("apilite-run-deadline".to_string())
+            .spawn(move || {
+                let (lock, wake) = &*worker_signal;
+                let stopped = lock.lock().unwrap_or_else(|error| error.into_inner());
+                let (stopped, _) = wake
+                    .wait_timeout_while(stopped, remaining, |stopped| !*stopped)
+                    .unwrap_or_else(|error| error.into_inner());
+                if !*stopped {
+                    worker_cancel.cancel();
+                }
+            })
+            .ok()?;
+        Some(RunDeadlineGuard {
+            signal,
+            worker: Some(worker),
+        })
+    }
+}
+
+/// Stops and joins the deadline worker when the run leaves `running`.
+pub struct RunDeadlineGuard {
+    signal: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for RunDeadlineGuard {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.signal;
+        let mut stopped = lock.lock().unwrap_or_else(|error| error.into_inner());
+        *stopped = true;
+        wake.notify_all();
+        drop(stopped);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -427,8 +508,15 @@ pub struct RunResult {
     pub termination: Termination,
     pub summary: RunSummary,
     pub cases: Vec<CaseResult>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RunWarning>,
     pub observed_requests: Vec<ObservedRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunWarning {
+    pub code: String,
+    pub message: String,
 }
 
 impl RunResult {
@@ -818,6 +906,24 @@ enum AttemptEnd {
     Cancelled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NextRequest {
+    Target(String),
+    Stop,
+}
+
+fn apply_next_request(outcome: &ScriptOutcome, next_request: &mut Option<NextRequest>) {
+    let Some(control) = outcome.runner_control.as_ref() else {
+        return;
+    };
+    if control.next_request_set {
+        *next_request = Some(match control.next_request.as_ref() {
+            Some(target) => NextRequest::Target(target.clone()),
+            None => NextRequest::Stop,
+        });
+    }
+}
+
 struct AttemptOutcome {
     end: AttemptEnd,
     assertions: Vec<AssertionResult>,
@@ -850,7 +956,10 @@ fn run_attempt(
     transport: &dyn RunnerTransport,
     cancel: &CancellationToken,
     observed: &mut Vec<ObservedRequest>,
+    next_request: &mut Option<NextRequest>,
+    legacy_postman_used: &mut bool,
 ) -> AttemptOutcome {
+    *next_request = None;
     if cancel.is_cancelled() {
         return cancelled_outcome(Vec::new(), None, false);
     }
@@ -891,6 +1000,13 @@ fn run_attempt(
             Some(cancel),
         );
         tainted |= outcome.secret_read;
+        if outcome
+            .runner_control
+            .as_ref()
+            .is_some_and(|control| control.legacy_postman_api)
+        {
+            *legacy_postman_used = true;
+        }
         if outcome.error.is_some() {
             let mut result = script_error_outcome(&outcome, ErrorPhase::PreRequest, "pre");
             result.tainted = tainted;
@@ -899,6 +1015,7 @@ fn run_attempt(
         if cancel.is_cancelled() {
             return cancelled_outcome(assertion_results(&outcome.tests, "pre"), None, tainted);
         }
+        apply_next_request(&outcome, next_request);
         scopes.apply(&outcome);
         preliminary = match build_request(doc, &scopes) {
             Ok(request) => request,
@@ -1002,6 +1119,13 @@ fn run_attempt(
         Some(cancel),
     );
     tainted |= outcome.secret_read;
+    if outcome
+        .runner_control
+        .as_ref()
+        .is_some_and(|control| control.legacy_postman_api)
+    {
+        *legacy_postman_used = true;
+    }
     let assertions = assertion_results(&outcome.tests, "test");
     if outcome.error.is_some() {
         let mut result = script_error_outcome(&outcome, ErrorPhase::Tests, "test");
@@ -1012,6 +1136,7 @@ fn run_attempt(
     if cancel.is_cancelled() {
         return cancelled_outcome(assertions, Some(response), tainted);
     }
+    apply_next_request(&outcome, next_request);
     scopes.apply(&outcome);
     let failed = assertions
         .iter()
@@ -1310,65 +1435,123 @@ pub fn execute_plan(
 ) -> Result<RunResult, ConfigError> {
     let resolved = validate_plan(plan, workspace)?;
     let started_ms = clock.now_ms();
+    let deadline_ms = started_ms.saturating_add(plan.run_timeout_ms);
+    let run_cancel = cancel.child_token();
+    let _deadline_guard = clock.arm_deadline(deadline_ms, &run_cancel);
     let mut scopes =
         RunScopes::from_inputs(plan, resolved.environment, resolved.collection, workspace);
     let mut cases: Vec<CaseResult> = Vec::new();
     let mut observed: Vec<ObservedRequest> = Vec::new();
     let mut occurrences: BTreeMap<(String, u32), u32> = BTreeMap::new();
-    let mut cancelled = cancel.is_cancelled();
-    let mut bailed = false;
-    let mut bail_triggered = false;
+    let mut legacy_postman_used = false;
+    let request_count = resolved.requests.len();
+    let mut iteration: u32 = 0;
+    let mut cursor: usize = 0;
+    let mut positions = vec![PositionState::Unseen; request_count];
+    let mut executed_cases: usize = 0;
+    let mut termination_reason: &'static str = "completed";
+    let mut pending: Option<(u32, usize, &'static str)> = None;
 
-    'run: for iteration in 0..plan.iterations {
-        for request in &resolved.requests {
-            let key = (request.id.clone(), iteration);
-            let occurrence = *occurrences.get(&key).unwrap_or(&0);
-            occurrences.insert(key, occurrence + 1);
-            let case_id = case_id(&resolved.collection.id, &request.id, iteration, occurrence);
-            if cancelled || bailed || cancel.is_cancelled() {
-                if cancel.is_cancelled() && !bailed {
-                    cancelled = true;
-                }
-                cases.push(skipped_case(
-                    case_id,
-                    &resolved.collection.id,
-                    &request.id,
-                    iteration,
-                    occurrence,
-                    if bailed { "bail" } else { "run_cancelled" },
-                ));
+    'run: while iteration < plan.iterations {
+        if cursor >= request_count {
+            iteration += 1;
+            if iteration >= plan.iterations {
+                break;
+            }
+            cursor = 0;
+            positions.fill(PositionState::Unseen);
+            continue;
+        }
+        if cancel.is_cancelled() {
+            termination_reason = "cancelled";
+            pending = Some((iteration, cursor, "run_cancelled"));
+            break 'run;
+        }
+        if run_cancel.is_cancelled() || clock.now_ms() >= deadline_ms {
+            termination_reason = "time_limit";
+            pending = Some((iteration, cursor, "run_time_limit"));
+            break 'run;
+        }
+        if executed_cases >= MAX_PLAN_CASES {
+            termination_reason = "case_limit";
+            pending = Some((iteration, cursor, "case_limit"));
+            break 'run;
+        }
+        if executed_cases > 0 && plan.delay_ms > 0 {
+            let now = clock.now_ms();
+            if now >= deadline_ms {
+                termination_reason = "time_limit";
+                pending = Some((iteration, cursor, "run_time_limit"));
+                break 'run;
+            }
+            let wait_ms = plan.delay_ms.min(deadline_ms.saturating_sub(now));
+            let completed = clock.wait_ms(wait_ms, &run_cancel);
+            if cancel.is_cancelled() {
+                termination_reason = "cancelled";
+                pending = Some((iteration, cursor, "run_cancelled"));
+                break 'run;
+            }
+            if !completed || run_cancel.is_cancelled() || clock.now_ms() >= deadline_ms {
+                termination_reason = "time_limit";
+                pending = Some((iteration, cursor, "run_time_limit"));
+                break 'run;
+            }
+        }
+
+        let request = &resolved.requests[cursor];
+        let key = (request.id.clone(), iteration);
+        let occurrence = *occurrences.get(&key).unwrap_or(&0);
+        occurrences.insert(key, occurrence + 1);
+        let case_id = case_id(&resolved.collection.id, &request.id, iteration, occurrence);
+        positions[cursor] = PositionState::Executed;
+        executed_cases += 1;
+
+        let case_started = clock.now_ms();
+        let base_scope = scopes.clone();
+        let mut attempt: u32 = 0;
+        let mut attempt_flow: Option<NextRequest>;
+        let mut final_outcome = loop {
+            attempt += 1;
+            attempt_flow = None;
+            let outcome = run_attempt(
+                request,
+                iteration,
+                occurrence,
+                attempt,
+                &base_scope,
+                transport,
+                &run_cancel,
+                &mut observed,
+                &mut attempt_flow,
+                &mut legacy_postman_used,
+            );
+            let retryable = matches!(outcome.end, AttemptEnd::Failed | AttemptEnd::Error { .. });
+            if retryable
+                && attempt < plan.max_attempts
+                && !cancel.is_cancelled()
+                && !run_cancel.is_cancelled()
+                && clock.now_ms() < deadline_ms
+            {
                 continue;
             }
-
-            let case_started = clock.now_ms();
-            let base_scope = scopes.clone();
-            let mut attempt: u32 = 0;
-            let final_outcome = loop {
-                if cancel.is_cancelled() {
-                    break cancelled_outcome(Vec::new(), None, false);
-                }
-                attempt += 1;
-                let outcome = run_attempt(
-                    request,
-                    iteration,
-                    occurrence,
-                    attempt,
-                    &base_scope,
-                    transport,
-                    cancel,
-                    &mut observed,
-                );
-                let retryable =
-                    matches!(outcome.end, AttemptEnd::Failed | AttemptEnd::Error { .. });
-                if retryable && attempt < plan.max_attempts && !cancel.is_cancelled() {
-                    continue;
-                }
-                break outcome;
-            };
-            let duration_ms = clock.now_ms().saturating_sub(case_started);
-            let tainted = final_outcome.tainted;
-            let response_summary = final_outcome.response.as_ref().map(response_summary);
-            let (status, reason, error) = match final_outcome.end {
+            break outcome;
+        };
+        let now = clock.now_ms();
+        let duration_ms = now.saturating_sub(case_started);
+        let deadline_expired =
+            !cancel.is_cancelled() && (run_cancel.is_cancelled() || now >= deadline_ms);
+        let (mut status, mut reason, mut error) = if deadline_expired {
+            (
+                CaseStatus::Error,
+                Some("run_time_limit".to_string()),
+                Some(ErrorInfo {
+                    code: "run_time_limit".to_string(),
+                    phase: ErrorPhase::Control,
+                    message: Some("run wall-clock budget exceeded".to_string()),
+                }),
+            )
+        } else {
+            match final_outcome.end {
                 AttemptEnd::Passed => (CaseStatus::Passed, None, None),
                 AttemptEnd::Failed => (
                     CaseStatus::Failed,
@@ -1389,63 +1572,156 @@ pub fn execute_plan(
                     }),
                 ),
                 AttemptEnd::Cancelled => {
-                    cancelled = true;
                     (CaseStatus::Cancelled, Some("cancelled".to_string()), None)
                 }
+            }
+        };
+        let tainted = final_outcome.tainted;
+        let response_summary = final_outcome.response.as_ref().map(response_summary);
+
+        let mut next_cursor = cursor + 1;
+        let mut stop_requested = false;
+        if matches!(status, CaseStatus::Passed | CaseStatus::Failed) {
+            if let Some(flow) = attempt_flow.take() {
+                match flow {
+                    NextRequest::Stop => stop_requested = true,
+                    NextRequest::Target(target) => {
+                        let by_id = resolved
+                            .requests
+                            .iter()
+                            .position(|candidate| candidate.id == target);
+                        let matched = match by_id {
+                            Some(index) => Ok(index),
+                            None => {
+                                let mut named = resolved
+                                    .requests
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, candidate)| candidate.name == target)
+                                    .map(|(index, _)| index);
+                                match (named.next(), named.next()) {
+                                    (Some(index), None) => Ok(index),
+                                    (Some(_), Some(_)) => Err("next_request_ambiguous"),
+                                    _ => Err("next_request_not_found"),
+                                }
+                            }
+                        };
+                        match matched {
+                            Ok(index) => next_cursor = index,
+                            Err(code) => {
+                                let message = if code == "next_request_ambiguous" {
+                                    "setNextRequest matched multiple requests by display name"
+                                } else {
+                                    "setNextRequest did not match any request id or display name"
+                                };
+                                status = CaseStatus::Error;
+                                reason = Some(code.to_string());
+                                error = Some(ErrorInfo {
+                                    code: code.to_string(),
+                                    phase: ErrorPhase::Control,
+                                    message: Some(message.to_string()),
+                                });
+                                next_cursor = cursor + 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let (response_preview, preview_reason) =
+            if let Some(response) = final_outcome.response.as_ref() {
+                let secret_values = base_scope.effective_secret_values();
+                compute_preview(response, &status, plan, tainted, &secret_values)
+            } else {
+                (None, Some("capture_policy".to_string()))
             };
-            let (response_preview, preview_reason) =
-                if let Some(response) = final_outcome.response.as_ref() {
-                    let secret_values = base_scope.effective_secret_values();
-                    compute_preview(response, &status, plan, tainted, &secret_values)
-                } else {
-                    (None, Some("capture_policy".to_string()))
-                };
-            if let Some(committed) = final_outcome.committed_scope {
+        if matches!(status, CaseStatus::Passed | CaseStatus::Failed) {
+            if let Some(committed) = final_outcome.committed_scope.take() {
                 scopes = committed;
             }
-            cases.push(CaseResult {
-                case_id,
-                collection_id: resolved.collection.id.clone(),
-                request_id: request.id.clone(),
-                iteration,
-                occurrence,
-                status: status.clone(),
-                reason: reason.clone(),
-                attempts: attempt,
-                retries: attempt.saturating_sub(1),
-                duration_ms,
-                assertions: final_outcome.assertions,
-                response: response_summary,
-                response_preview,
-                preview_omitted_reason: preview_reason,
-                error,
-                secret_taint: tainted,
-            });
-            if cancel.is_cancelled() && matches!(status, CaseStatus::Cancelled) {
-                continue;
+        }
+        cases.push(CaseResult {
+            case_id,
+            collection_id: resolved.collection.id.clone(),
+            request_id: request.id.clone(),
+            iteration,
+            occurrence,
+            status: status.clone(),
+            reason: reason.clone(),
+            attempts: attempt,
+            retries: attempt.saturating_sub(1),
+            duration_ms,
+            assertions: final_outcome.assertions,
+            response: response_summary,
+            response_preview,
+            preview_omitted_reason: preview_reason,
+            error,
+            secret_taint: tainted,
+        });
+
+        if status == CaseStatus::Error && reason.as_deref() == Some("run_time_limit") {
+            termination_reason = "time_limit";
+            pending = Some((iteration, cursor + 1, "run_time_limit"));
+            break 'run;
+        }
+        let has_remaining = cursor + 1 < request_count || iteration + 1 < plan.iterations;
+        if cancel.is_cancelled() && (status == CaseStatus::Cancelled || has_remaining) {
+            termination_reason = "cancelled";
+            pending = Some((iteration, cursor + 1, "run_cancelled"));
+            break 'run;
+        }
+        if matches!(status, CaseStatus::Failed | CaseStatus::Error)
+            && plan.failure_policy == FailurePolicy::Bail
+        {
+            termination_reason = "bail";
+            pending = Some((iteration, cursor + 1, "bail"));
+            break 'run;
+        }
+        if stop_requested {
+            termination_reason = "next_request_stop";
+            break 'run;
+        }
+        if next_cursor > cursor + 1 {
+            for position in &mut positions[cursor + 1..next_cursor] {
+                if *position == PositionState::Unseen {
+                    *position = PositionState::JumpedOver;
+                }
             }
-            if matches!(status, CaseStatus::Failed | CaseStatus::Error)
-                && plan.failure_policy == FailurePolicy::Bail
-            {
-                bailed = true;
-                bail_triggered = true;
+        }
+        cursor = next_cursor;
+    }
+
+    if let Some((fill_iteration, fill_start, fill_reason)) = pending {
+        for (request, position) in resolved.requests.iter().zip(&positions).skip(fill_start) {
+            if *position == PositionState::Unseen {
+                let materialized = materialize_skipped(
+                    &mut occurrences,
+                    &resolved.collection.id,
+                    &request.id,
+                    fill_iteration,
+                    fill_reason,
+                );
+                cases.push(materialized);
             }
-            if cancelled {
-                continue 'run;
+        }
+        for future_iteration in fill_iteration + 1..plan.iterations {
+            for request in &resolved.requests {
+                let materialized = materialize_skipped(
+                    &mut occurrences,
+                    &resolved.collection.id,
+                    &request.id,
+                    future_iteration,
+                    fill_reason,
+                );
+                cases.push(materialized);
             }
         }
     }
 
-    let termination_reason = if cancelled {
-        "cancelled"
-    } else if bail_triggered {
-        "bail"
-    } else {
-        "completed"
-    };
-    let status = if cancelled {
+    let status = if termination_reason == "cancelled" {
         RunStatus::Cancelled
-    } else if bail_triggered
+    } else if matches!(termination_reason, "bail" | "case_limit" | "time_limit")
         || cases
             .iter()
             .any(|case| matches!(case.status, CaseStatus::Failed | CaseStatus::Error))
@@ -1498,6 +1774,15 @@ pub fn execute_plan(
             .count() as u32;
     }
     let duration_ms = clock.now_ms().saturating_sub(started_ms);
+    let warnings = if legacy_postman_used {
+        vec![RunWarning {
+            code: "legacy_postman_api".to_string(),
+            message: "postman.setNextRequest is a legacy alias; prefer pm.execution.setNextRequest"
+                .to_string(),
+        }]
+    } else {
+        Vec::new()
+    };
     Ok(RunResult {
         duration_ms,
         status,
@@ -1508,9 +1793,36 @@ pub fn execute_plan(
         },
         summary,
         cases,
-        warnings: Vec::new(),
+        warnings,
         observed_requests: observed,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PositionState {
+    Unseen,
+    Executed,
+    JumpedOver,
+}
+
+fn materialize_skipped(
+    occurrences: &mut BTreeMap<(String, u32), u32>,
+    collection_id: &str,
+    request_id: &str,
+    iteration: u32,
+    reason: &str,
+) -> CaseResult {
+    let key = (request_id.to_string(), iteration);
+    let occurrence = *occurrences.get(&key).unwrap_or(&0);
+    occurrences.insert(key, occurrence + 1);
+    skipped_case(
+        case_id(collection_id, request_id, iteration, occurrence),
+        collection_id,
+        request_id,
+        iteration,
+        occurrence,
+        reason,
+    )
 }
 
 fn skipped_case(
