@@ -3,6 +3,25 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 内核切片 C（请求构造广度与敏感值边界）
+
+日期：2026-12-23（Asia/Shanghai）
+
+状态：**未发布，仅库内内核与测试**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未接入 Tauri 命令、CLI、GUI Runner 或报告写出。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | `src-tauri/src/runner.rs`：扩展 `RunnerRequest` 的 body、auth、cookies 与动态变量请求构造；请求发送前解析模板与动态值，构造派生凭据脱敏集；实际交给 `RunnerTransport` 的请求与脱敏的 `observedRequests`/预览分离。`src-tauri/tests/runner_request_contract.rs`：新增真实内核集成测试 |
+| 集成测试 | `src-tauri/tests/runner_request_contract.rs` 共 6 项全部通过：`body_modes_match_frontend_encoding_and_defaults`、`auth_modes_set_headers_and_query_with_encode_uri_component_rules`、`cookies_merge_single_header_and_reject_invalid_pairs`、`dynamic_variables_are_generated_and_scoped_values_win`、`observed_requests_and_previews_are_redacted_without_mutating_transport_input`、`unsupported_request_constructs_fail_before_transport`；既有 `runner_contract.rs` 15 项与 lib 单测 114 项同时通过 |
+| 夹具覆盖 | 仍为 10 个行为场景（`VAR-01`、`ASSERT-01/02`、`ERR-01/02/03`、`FLOW-01`–`FLOW-04`）与 4 个配置拒绝（`CONFIG-01`–`CONFIG-04`）；本切片请求构造由专门契约测试启用，不把未启用夹具或 future checks 计为通过；4 个 `REPORT-*` 场景仍未启用 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 114 个库单测 + 15 个既有内核契约 + 6 个请求构造契约 = 135（另 main 0、doc 0）；Vite 生产构建成功。加 E2E 16 项共 276 项通过 |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过（在 `scripts/with-msvc.ps1` 的构建环境下运行；无警告） |
+| E2E 回归 | 启动已安装的 v0.2.10（ProductVersion/FileVersion 均为 0.2.10）并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路）；测试后已停止进程。该结果只证明既有桌面功能未回归，**不证明切片 C 内核已接入应用** |
+| 已实现范围 | body：`none` / `raw` / `json` / `xml` / `html` / `urlencoded`，包含显式 Content-Type 与缺省派生、enabled 字段、模板与动态变量解析；auth：`none` / `basic` / `bearer` / `apikey`（header/query，query 使用 form-urlencoded 编码）；cookies 按声明顺序合并为单请求头并校验非法键值；前端同名动态变量集合的形状生成且显式作用域值优先；派生凭据参与对 `observedRequests`/显式捕获预览的脱敏，传输层仍收到未脱敏的实际请求；未实现的文件/表单多部分/二进制/GraphQL body 与 OAuth2 等在执行前拒绝且零传输 |
+| 未交付/注意事项 | 仅库内 API，无 Tauri 命令/CLI/GUI 入口；文件上传、表单多部分、二进制/GraphQL body、OAuth2 授权流与完整 `pm.*` 动态 API 不支持；无 taint 自由文本统一 `[REDACTED: secret read]`、warnings 之外的报告输出、最近运行摘要、JSON/JUnit 序列化/落盘、`reportCommitted`、`persistScriptWrites`。现有隐私脱敏的短值阈值/变体规则保持不变，极短派生值不作为自由文本无限替换；模板继续最多 10 层。夹具匹配器仍跳过 `junit`、`reportCommitted`、`persistenceMutations` |
+
+本切片是 v0.3.0 的第三个内核实现增量，不是完整 ADR-0005 验收，不创建 tag、不构建或上传安装包。
+
 ## 未发布切片：v0.3.0 内核切片 B（流程控制、时间/取消守卫与迭代语义）
 
 日期：2026-12-22（Asia/Shanghai）
