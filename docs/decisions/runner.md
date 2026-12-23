@@ -1,6 +1,6 @@
 # ADR-0005：Runner 执行契约、报告与退出码
 
-- 状态：已接受；v0.3.0 实现进行中（契约与夹具、内核切片 A/B 已合入，仅库内可测试，**尚未发布、未接入 GUI/CLI**）
+- 状态：已接受；v0.3.0 实现进行中（契约与夹具、内核切片 A/B 已合入，切片 C 请求构造已实现并通过本地门禁；仅库内可测试，**尚未发布、未接入 GUI/CLI**）
 - 日期：2026-12-20
 - 关联：`docs/roadmap.md` §4.2、§5；`docs/decisions/variables.md`、`docs/decisions/history.md`
 
@@ -8,7 +8,7 @@
 
 ApiLite v0.2.10 的调试发送由前端构造参数、Rust 发请求并执行 QuickJS 脚本。v0.3.0 要让同一集合在 GUI Runner 与 CLI 得到一致结果，并在断网或 CI 中给出可机器判定的报告与退出码。如果 GUI 和 CLI 各自实现变量、断言、重试、取消和退出码，结果会漂移；如果报告把响应、错误文本或脚本写入原样落盘，又会扩大凭据泄露面。
 
-本 ADR 先固化共享内核的边界和可观察语义。实现按后续切片交付；截至 2026-12-22，第一切片（变量/请求构造内核、脚本断言、重试/失败/取消的内存结果模型）与切片 B（流程控制、延迟/时间预算、取消守卫、结构化 warnings 与运行时上限）落地，见 §8.1。本文其余规则仍是目标契约，未实现部分不得视为已支持，**不代表 Runner/CLI 已可用**。
+本 ADR 先固化共享内核的边界和可观察语义。实现按后续切片交付；截至 2026-12-23，切片 A（变量/脚本断言/重试/失败/取消的内存结果模型）、切片 B（流程控制、延迟/时间预算、取消守卫、结构化 warnings 与运行时上限）已合入，切片 C（body/auth/cookie/动态变量的请求构造广度与观测脱敏）在库内实现并通过本地门禁，见 §8.1。本文其余规则仍是目标契约，未实现部分不得视为已支持，**不代表 Runner/CLI 已可用**。
 
 ## 1. 范围与术语
 
@@ -37,6 +37,7 @@ ApiLite v0.2.10 的调试发送由前端构造参数、Rust 发请求并执行 Q
 - 脚本顶层抛错/超时/取消时，该次脚本调用的变量写入、断言之外的控制效果（`setNextRequest`）全部丢弃；抛出前已经由 `pm.test` 记录的结果仍保留为事实，但用例不会因此变成通过。
 - 预请求脚本成功后的变更只对该次尝试可见（同尝试的测试脚本可见）；尝试间互相隔离。重试从该用例开始前的运行作用域重新克隆，不继承被丢弃尝试的变量、Cookie 变更之外的控制状态或跳转。
 - 请求模板在请求发送时解析；预请求脚本对 `pm.request` 的修改并入本次尝试请求，不反向修改快照。变量/请求构造的 golden 结果以实际交给传输层的请求为准。
+- 切片 C 的当前构造边界：`RunnerRequest.body` 支持 `none` / `raw` / `json` / `xml` / `html` / `urlencoded`；`json`/`xml`/`html` 缺省 Content-Type 分别为 `application/json` / `application/xml` / `text/html`，`raw` 使用显式 `contentType`，`urlencoded` 缺省 `application/x-www-form-urlencoded` 且只编码启用字段。`auth` 支持 `none` / `basic` / `bearer` / `apikey`（header 或 query）；`basic` 生成 `Authorization: Basic`，`bearer` 生成 `Authorization: Bearer`，`apikey` 的 query 值按 form-urlencoded 规则编码。Cookie 按声明顺序合并为单一 `Cookie` 请求头，非法名/值在执行前拒绝。前端已有的 `$guid`、`$randomUUID`、`$timestamp`、`$isoTimestamp`、`$randomInt`、`$randomAlphaNumeric`、`$randomBoolean`、`$randomEmail`、`$randomFirstName`、`$randomLastName`、`$randomCity`、`$randomCountry`、`$randomPhoneNumber` 按同名集合提供形状一致的值，显式作用域值仍优先，未知占位符保留；这些生成的动态值不写回快照。文件/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现认证均在创建传输前显式拒绝。派生凭据进入本次构造的脱敏集，`observedRequests` 与捕获预览仅暴露脱敏结果，不修改实际发送的请求；secret 值仍以现有 v0.2.6 的脱敏阈值与变体规则为准（极短值不保证作为自由文本子串被替换）。
 - Runner/CLI 默认**不改**数据库中的环境、集合或全局变量，也不写现有交互式 `history` 表。`persistScriptWrites` 默认 `false`；只有适配器显式开启后才按第 7 节持久化环境/集合/全局的成功 delta，`pm.variables` 永不持久化。
 
 ## 3. 计划规范化、顺序与硬上限
@@ -253,12 +254,13 @@ ApiLite v0.2.10 的调试发送由前端构造参数、Rust 发请求并执行 Q
 - `tests/fixtures/runner/` 是本契约的可执行数据规范：`README.md` 给出夹具 schema 与字段断言规则；`manifest.json` 列需求覆盖与目标切片；各 `*.json` 是声明式输入/预期结果，不是可直接运行的实现，也不含可执行脚本文件。夹具中的脚本文本仅作为 Runner 输入数据；截至 2026-12-22 内核测试让启用的 10 个行为场景经真实内核与现有 QuickJS 沙箱执行，另有 4 个配置拒绝在创建传输前验证，其余 4 个报告场景尚未执行。
 - 夹具通过 mock 传输、确定性时钟和取消事件驱动；期望值只列可观察核心字段，不固定 runId/绝对时间/真实延迟。完整实现后的契约测试必须断言列出的字段完全相等、cases 顺序一致、JUnit 计数/映射一致、禁止子串缺席；当前切片测试仅按 §8.1 覆盖已实现的内存字段。
 
-### 8.1 实现进度（2026-12-21 至 2026-12-22，未发布）
+### 8.1 实现进度（2026-12-21 至 2026-12-23，未发布）
 
 - **切片 A（2026-12-21）**：新增库模块 `src-tauri/src/runner.rs` 与 `src-tauri/tests/runner_contract.rs`。`execute_plan` 以显式快照、同步 `RunnerTransport`、`RunnerClock` 和 `CancellationToken` 为输入；生产收发、Tauri 命令、CLI 子命令与 GUI 页面均未接入，版本号仍为 0.2.10。落地计划/快照严格校验、四层变量与 tombstone、最多 10 层模板、method/url/headers 请求构造与预请求脚本改写、真实 QuickJS 预请求/测试脚本、当次尝试隔离与最终提交、重试、bail/skipped、稳定 ID、内存 `RunResult`/摘要/退出码 0/1/2/3、响应摘要 SHA-256 与显式捕获时的基础预览脱敏。
 - **切片 B（2026-12-22）**：scripts prelude 新增 `pm.execution.setNextRequest(string|null)` 与旧别名 `postman.setNextRequest`，经 `ScriptOutcome.runner_control` 交给内核；现有交互式调试结果以 `serde(skip)` 保持原形，不改变前端发送链路。内核实现 requestId 精确优先、唯一显示名回退，未知/歧义目标分别报 `next_request_not_found`/`next_request_ambiguous` 控制错误并保持默认游标，`null` 以 `next_request_stop` 正常提前结束；重访递增 occurrence；失败尝试的流程丢弃，最终尝试才生效；旧别名每次运行仅产生一条 `legacy_postman_api` 警告。`delayMs` 经可注入 `RunnerClock::wait_ms` 在用例之间实际等待（首条前/末条后不等待），`runTimeoutMs` 覆盖等待与在途请求，`SystemClock` 的 `RunDeadlineGuard` 以可停止的截止守卫中断在途运行：超时记 `run_time_limit` 错误并跳过剩余、显式取消优先并返回退出码 3；重试间隙取消也会阻止下一次发送。运行时循环达到 10000 用例后以 `case_limit`/退出码 1 终止。`RunResult.warnings` 产出结构化 `RunWarning`。
+- **切片 C（2026-12-23）**：在 `src-tauri/src/runner.rs` 为 `RunnerRequest` 补充 body/auth/cookies/动态变量请求构造：body 支持 `none` / `raw` / `json` / `xml` / `html` / `urlencoded`，auth 支持 `none` / `basic` / `bearer` / `apikey`（header/query），Cookie 合并并校验，动态变量按变量集合生成确定性值且不覆盖显式作用域值；实际发送给 `RunnerTransport` 的请求与 `observedRequests` 分开，后者和捕获预览经 `privacy::scrub_secret_text` 复用脱敏且不回写传输输入。文件/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现认证在创建传输前显式拒绝。新增 `src-tauri/tests/runner_request_contract.rs` 6 项真实内核集成测试（实际覆盖范围见 `docs/verification.md`），不改版本号、schema 或依赖。
 - 已由真实内核与现有 QuickJS 沙箱执行并通过的夹具：`VAR-01`、`ASSERT-01`、`ASSERT-02`、`ERR-01`、`ERR-02`、`ERR-03`、`FLOW-01`–`FLOW-04`（请求/响应经确定性 mock 传输，不访问网络），以及 `CONFIG-01`–`CONFIG-04`（全部在创建传输调用前以退出码 2 拒绝）。18 个场景中仍有 `REPORT-01`–`REPORT-04` 未启用；未启用的 future checks 不计为通过。
-- 当前实现边界（后续切片，不在本切片宣称完成）：`RunnerRequest` 尚无 body/auth/cookie/动态变量完整请求构造；`persistScriptWrites=true` 仍显式拒绝；tainted 用例的自由文本统一 `[REDACTED: secret read]`、最近运行摘要、JSON/JUnit 序列化与报告文件落盘、`reportCommitted`、CLI 安全输出、GUI 集成均未实现。测试不得用这些字段的夹具期望代替实现，因此匹配器显式排除 `junit`、`reportCommitted`、`persistenceMutations`。`setNextRequest`、`delayMs`、`runTimeoutMs` 与 warnings 已有上述库内行为，但不代表存在用户入口。
+- 当前实现边界（后续切片，不在本切片宣称完成）：切片 C 已覆盖无文件/无交互授权的请求构造（`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 与动态变量），但文件上传、表单多部分、二进制/GraphQL body、OAuth2 授权流和完整 `pm.*` 动态 API 仍不支持并显式拒绝；`persistScriptWrites=true` 仍显式拒绝；tainted 用例的自由文本统一 `[REDACTED: secret read]`、最近运行摘要、JSON/JUnit 序列化与报告文件落盘、`reportCommitted`、CLI 安全输出、GUI 集成均未实现。测试不得用这些字段的夹具期望代替实现，因此匹配器显式排除 `junit`、`reportCommitted`、`persistenceMutations`。`setNextRequest`、`delayMs`、`runTimeoutMs`、warnings 与切片 C 的请求构造已有上述库内行为，但不代表存在用户入口。
 - 后续切片顺序保持：执行内核与内核契约测试 → 报告/退出码 → CLI `run` → Runner UI 按需加载 → 全量验收后发布 v0.3.0；每切片只实现自己范围并启用对应夹具，不把本 ADR 写成已交付。
 
 ## 影响

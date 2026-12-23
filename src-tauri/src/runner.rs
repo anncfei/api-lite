@@ -8,10 +8,13 @@
 //! model was produced in memory.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -179,8 +182,113 @@ pub struct RequestDoc {
     pub url: String,
     #[serde(default)]
     pub headers: Vec<HeaderPair>,
+    /// Optional request-level authentication. The same rules as the desktop
+    /// single-send path are applied to this snapshot; OAuth2 is not implemented
+    /// by the runner and is rejected before transport.
+    #[serde(default)]
+    pub auth: RequestAuth,
+    /// Optional UTF-8 body builder. Unsupported modes are rejected explicitly,
+    /// never silently omitted.
+    #[serde(default)]
+    pub body: RequestBody,
+    /// Explicit cookies declared with the snapshot. They are merged into one
+    /// Cookie request header; a browser/persistent cookie jar is outside the
+    /// pure kernel and must be supplied by an adapter in a later slice.
+    #[serde(default)]
+    pub cookies: Vec<CookiePair>,
     #[serde(default)]
     pub scripts: Scripts,
+}
+
+/// Auth fields mirror the single-send `AuthConfig` so a snapshot can be taken
+/// without dropping fields. Only none/basic/bearer/apikey are implemented.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestAuth {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub add_to: Option<String>,
+    #[serde(default)]
+    pub token_url: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub audience: Option<String>,
+}
+
+/// Request body input mirroring the single-send body configuration.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestBody {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<KeyValue>,
+    #[serde(default)]
+    pub form: Vec<FormField>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub variables: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyValue {
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormField {
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_form_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+}
+
+fn default_form_kind() -> String {
+    "text".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CookiePair {
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -236,6 +344,10 @@ pub struct RunnerRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<HeaderPair>,
+    /// UTF-8 body bytes built from the documented request-body subset. It is
+    /// intentionally omitted from the in-memory observed-request view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Vec<u8>>,
 }
 
 /// Identity of one attempt, used by deterministic mock transports and adapters.
@@ -594,6 +706,13 @@ impl RunScopes {
     }
 
     fn get(&self, key: &str) -> Option<&ScopeValue> {
+        self.lookup(key).flatten()
+    }
+
+    /// Distinguishes a missing key from an explicit tombstone. Dynamic
+    /// variables are only generated for the former; a tombstone must suppress
+    /// both lower scopes and the built-in dynamic fallback.
+    fn lookup(&self, key: &str) -> Option<Option<&ScopeValue>> {
         for scope in [
             &self.runtime,
             &self.environment,
@@ -601,7 +720,7 @@ impl RunScopes {
             &self.globals,
         ] {
             if let Some(slot) = scope.get(key) {
-                return slot.as_ref();
+                return Some(slot.as_ref());
             }
         }
         None
@@ -695,7 +814,135 @@ fn apply_delta(scope: &mut ScopeMap, values: &HashMap<String, String>, removed: 
     }
 }
 
-fn resolve_with_scopes(input: &str, scopes: &RunScopes, depth: u8) -> String {
+static DYNAMIC_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug)]
+struct DynamicState {
+    seed: u64,
+    counter: u64,
+    now_ms: u64,
+}
+
+impl DynamicState {
+    fn new(now_ms: u64) -> Self {
+        let sequence = DYNAMIC_RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        Self {
+            // SplitMix64 below is deterministic for a given clock value and
+            // process sequence; this keeps FixedClock tests repeatable in shape
+            // while two runs do not intentionally reuse random values.
+            seed: now_ms ^ sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            counter: 0,
+            now_ms,
+        }
+    }
+
+    fn next_random(&mut self) -> u64 {
+        self.counter = self.counter.wrapping_add(1);
+        let mut z = self
+            .seed
+            .wrapping_add(self.counter.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// The same dynamic names understood by the desktop variable resolver.
+    /// Unknown names are left untouched (not replaced with an empty string).
+    fn generate(&mut self, name: &str) -> Option<String> {
+        let value = match name {
+            "$guid" | "$randomUUID" => uuid::Uuid::new_v4().to_string(),
+            "$timestamp" => (self.now_ms / 1000).to_string(),
+            "$isoTimestamp" => iso_timestamp(self.now_ms),
+            "$randomInt" => (self.next_random() % 1000).to_string(),
+            "$randomAlphaNumeric" => {
+                const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+                let mut number = self.next_random();
+                let mut out = String::with_capacity(8);
+                for _ in 0..8 {
+                    out.push(ALPHABET[(number % ALPHABET.len() as u64) as usize] as char);
+                    number /= ALPHABET.len() as u64;
+                }
+                out
+            }
+            "$randomBoolean" => {
+                if self.next_random() & 1 == 0 {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            "$randomEmail" => {
+                let mut number = self.next_random();
+                let mut suffix = String::with_capacity(6);
+                for _ in 0..6 {
+                    suffix.push(
+                        b"abcdefghijklmnopqrstuvwxyz0123456789"[(number % 36) as usize] as char,
+                    );
+                    number /= 36;
+                }
+                format!("test_{suffix}@example.com")
+            }
+            "$randomFirstName" => {
+                const VALUES: [&str; 5] = ["Alex", "Jordan", "Taylor", "Morgan", "Casey"];
+                VALUES[(self.next_random() as usize) % VALUES.len()].to_string()
+            }
+            "$randomLastName" => {
+                const VALUES: [&str; 5] = ["Lee", "Chen", "Smith", "Wang", "Garcia"];
+                VALUES[(self.next_random() as usize) % VALUES.len()].to_string()
+            }
+            "$randomCity" => {
+                const VALUES: [&str; 5] =
+                    ["Shanghai", "Beijing", "Shenzhen", "Hangzhou", "Chengdu"];
+                VALUES[(self.next_random() as usize) % VALUES.len()].to_string()
+            }
+            "$randomCountry" => {
+                const VALUES: [&str; 5] = ["China", "Japan", "Germany", "Canada", "Brazil"];
+                VALUES[(self.next_random() as usize) % VALUES.len()].to_string()
+            }
+            "$randomPhoneNumber" => {
+                let prefix = 3 + self.next_random() % 6;
+                let suffix = self.next_random() % 1_000_000_000;
+                format!("1{prefix}{suffix:09}")
+            }
+            _ => return None,
+        };
+        Some(value)
+    }
+}
+
+/// UTC ISO-8601 with millisecond precision, matching `Date.toISOString()` for
+/// the non-negative Unix timestamps supported by the runner clock.
+fn iso_timestamp(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let days = (seconds / 86_400) as i64;
+    let day_seconds = seconds % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        day_seconds / 3600,
+        (day_seconds % 3600) / 60,
+        day_seconds % 60,
+        ms % 1000
+    )
+}
+
+fn resolve_with_scopes(
+    input: &str,
+    scopes: &RunScopes,
+    depth: u8,
+    dynamic: &mut DynamicState,
+) -> String {
     if depth > 10 || !input.contains("{{") {
         return input.to_string();
     }
@@ -715,10 +962,24 @@ fn resolve_with_scopes(input: &str, scopes: &RunScopes, depth: u8) -> String {
                 .chars()
                 .any(|c| c.is_whitespace() || c == '{' || c == '}');
         if valid_name {
-            if let Some(found) = scopes.get(name) {
-                out.push_str(&resolve_with_scopes(&found.value, scopes, depth + 1));
-            } else {
-                out.push_str(&rest[start..start + 2 + end + 2]);
+            let original = &rest[start..start + 2 + end + 2];
+            match scopes.lookup(name) {
+                Some(Some(found)) => {
+                    out.push_str(&resolve_with_scopes(
+                        &found.value,
+                        scopes,
+                        depth + 1,
+                        dynamic,
+                    ));
+                }
+                Some(None) => out.push_str(original),
+                None => {
+                    if let Some(generated) = dynamic.generate(name) {
+                        out.push_str(&generated);
+                    } else {
+                        out.push_str(original);
+                    }
+                }
             }
         } else {
             out.push_str(&rest[start..start + 2 + end + 2]);
@@ -729,12 +990,331 @@ fn resolve_with_scopes(input: &str, scopes: &RunScopes, depth: u8) -> String {
     out
 }
 
-fn resolve(input: &str, scopes: &RunScopes) -> String {
-    resolve_with_scopes(input, scopes, 0)
+fn resolve(input: &str, scopes: &RunScopes, dynamic: &mut DynamicState) -> String {
+    resolve_with_scopes(input, scopes, 0, dynamic)
 }
 
-fn build_request(doc: &RequestDoc, scopes: &RunScopes) -> Result<RunnerRequest, String> {
-    let method = resolve(&doc.method, scopes).trim().to_ascii_uppercase();
+const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+struct BuiltRequest {
+    request: RunnerRequest,
+    /// Resolved credentials derived by auth/cookie construction. These are not
+    /// written to variables; they only feed observation/preview redaction.
+    derived_secrets: Vec<String>,
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+fn valid_header_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
+}
+
+fn validate_headers(headers: &[HeaderPair]) -> Result<(), String> {
+    for header in headers {
+        if !valid_header_name(&header.key) {
+            return Err("request contains an invalid HTTP header name".to_string());
+        }
+        if !valid_header_value(&header.value) {
+            return Err(format!(
+                "request header '{}' contains a control character",
+                header.key
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn has_header(headers: &[HeaderPair], name: &str) -> bool {
+    headers
+        .iter()
+        .any(|header| header.key.eq_ignore_ascii_case(name))
+}
+
+fn set_header(headers: &mut Vec<HeaderPair>, name: &str, value: String) {
+    if let Some(existing) = headers
+        .iter_mut()
+        .find(|header| header.key.eq_ignore_ascii_case(name))
+    {
+        existing.value = value;
+    } else {
+        headers.push(HeaderPair {
+            key: name.to_string(),
+            value,
+        });
+    }
+}
+
+fn ensure_content_type(headers: &mut Vec<HeaderPair>, content_type: &str) {
+    if !content_type.is_empty() && !has_header(headers, "content-type") {
+        headers.push(HeaderPair {
+            key: "Content-Type".to_string(),
+            value: content_type.to_string(),
+        });
+    }
+}
+
+/// Percent-encode one query component the same way as JavaScript's
+/// `encodeURIComponent`, preserving any existing fragment after the query.
+fn append_query_pair(url: &str, key: &str, value: &str) -> String {
+    let (base, hash) = match url.find('#') {
+        Some(index) => (&url[..index], &url[index..]),
+        None => (url, ""),
+    };
+    let separator = if base.contains('?') {
+        if base.ends_with('?') || base.ends_with('&') {
+            ""
+        } else {
+            "&"
+        }
+    } else {
+        "?"
+    };
+    format!(
+        "{base}{separator}{}={}{hash}",
+        utf8_percent_encode(key, URI_COMPONENT_SET),
+        utf8_percent_encode(value, URI_COMPONENT_SET)
+    )
+}
+
+/// Apply the single-send auth precedence: an existing header is replaced in
+/// place (case-insensitively), API keys can instead be appended to the query.
+/// Returns the credentials derived by this step for redaction only.
+fn apply_auth(
+    auth: &RequestAuth,
+    scopes: &RunScopes,
+    dynamic: &mut DynamicState,
+    headers: &mut Vec<HeaderPair>,
+    url: &mut String,
+) -> Result<Vec<String>, String> {
+    let kind = if auth.kind.trim().is_empty() {
+        "none"
+    } else {
+        auth.kind.as_str()
+    };
+    let mut secrets = Vec::new();
+    match kind {
+        "none" => {}
+        "basic" => {
+            let username = resolve(auth.username.as_deref().unwrap_or(""), scopes, dynamic);
+            let password = resolve(auth.password.as_deref().unwrap_or(""), scopes, dynamic);
+            let raw = format!("{username}:{password}");
+            let encoded = STANDARD.encode(raw.as_bytes());
+            set_header(headers, "Authorization", format!("Basic {encoded}"));
+            if !raw.is_empty() && (!username.is_empty() || !password.is_empty()) {
+                secrets.push(raw);
+            }
+            if !password.is_empty() {
+                secrets.push(password);
+            }
+            secrets.push(encoded);
+        }
+        "bearer" => {
+            let token = resolve(auth.token.as_deref().unwrap_or(""), scopes, dynamic);
+            set_header(headers, "Authorization", format!("Bearer {token}"));
+            if !token.is_empty() {
+                secrets.push(token);
+            }
+        }
+        "apikey" => {
+            let key = resolve(auth.key.as_deref().unwrap_or(""), scopes, dynamic);
+            let value = resolve(auth.value.as_deref().unwrap_or(""), scopes, dynamic);
+            if !key.is_empty() {
+                if auth.add_to.as_deref() == Some("query") {
+                    *url = append_query_pair(url, &key, &value);
+                } else {
+                    set_header(headers, &key, value.clone());
+                }
+                if !value.is_empty() {
+                    secrets.push(value);
+                }
+            }
+        }
+        "oauth2" => {
+            return Err(
+                "unsupported authentication type 'oauth2': interactive token acquisition is not implemented in the runner kernel"
+                    .to_string(),
+            );
+        }
+        other => {
+            return Err(format!(
+                "unsupported authentication type: {other}; supported types: none, basic, bearer, apikey"
+            ));
+        }
+    }
+    Ok(secrets)
+}
+
+/// Merge explicit cookie declarations with any existing Cookie headers into
+/// one deterministic `name=value; name2=value2` header. This is a header
+/// construction rule only: cookie-jar persistence and Set-Cookie handling are
+/// transport/adapter responsibilities outside this kernel slice.
+fn apply_cookies(
+    cookies: &[CookiePair],
+    scopes: &RunScopes,
+    dynamic: &mut DynamicState,
+    headers: &mut Vec<HeaderPair>,
+) -> Result<Vec<String>, String> {
+    let mut secrets = Vec::new();
+    for header in headers
+        .iter()
+        .filter(|h| h.key.eq_ignore_ascii_case("cookie"))
+    {
+        for segment in header.value.split(';') {
+            if let Some((_, value)) = segment.trim().split_once('=') {
+                if !value.trim().is_empty() {
+                    secrets.push(value.trim().to_string());
+                }
+            }
+        }
+    }
+    let mut declared = Vec::with_capacity(cookies.len());
+    for cookie in cookies {
+        let resolved_key = resolve(&cookie.key, scopes, dynamic);
+        let key = resolved_key.trim();
+        if !valid_header_name(key) {
+            return Err(format!(
+                "cookie name '{}' is not a valid cookie token",
+                resolved_key
+            ));
+        }
+        let value = resolve(&cookie.value, scopes, dynamic);
+        if value
+            .bytes()
+            .any(|b| b == b';' || b == b'\r' || b == b'\n' || b == 0)
+        {
+            return Err(format!(
+                "cookie '{}' contains a forbidden delimiter or control character",
+                key
+            ));
+        }
+        if !value.is_empty() {
+            secrets.push(value.clone());
+        }
+        declared.push(format!("{key}={value}"));
+    }
+    if declared.is_empty() {
+        return Ok(secrets);
+    }
+    let mut first_index = None;
+    let mut merged = Vec::new();
+    for (index, header) in headers.iter().enumerate() {
+        if header.key.eq_ignore_ascii_case("cookie") {
+            if first_index.is_none() {
+                first_index = Some(index);
+            }
+            if !header.value.trim().is_empty() {
+                merged.push(header.value.trim().to_string());
+            }
+        }
+    }
+    merged.extend(declared);
+    let combined = merged.join("; ");
+    if let Some(index) = first_index {
+        let mut rebuilt = Vec::with_capacity(headers.len());
+        for (position, header) in headers.drain(..).enumerate() {
+            if position == index {
+                rebuilt.push(HeaderPair {
+                    key: "Cookie".to_string(),
+                    value: combined.clone(),
+                });
+            } else if !header.key.eq_ignore_ascii_case("cookie") {
+                rebuilt.push(header);
+            }
+        }
+        *headers = rebuilt;
+    } else {
+        headers.push(HeaderPair {
+            key: "Cookie".to_string(),
+            value: combined,
+        });
+    }
+    Ok(secrets)
+}
+
+fn build_body(
+    body: &RequestBody,
+    scopes: &RunScopes,
+    dynamic: &mut DynamicState,
+    headers: &mut Vec<HeaderPair>,
+) -> Result<Option<Vec<u8>>, String> {
+    let mode = if body.mode.is_empty() {
+        "none"
+    } else {
+        body.mode.as_str()
+    };
+    let text_body = |content: &Option<String>,
+                     scopes: &RunScopes,
+                     dynamic: &mut DynamicState|
+     -> String { resolve(content.as_deref().unwrap_or(""), scopes, dynamic) };
+    let bytes = match mode {
+        "none" => return Ok(None),
+        "raw" => {
+            let source = body
+                .content_type
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .unwrap_or("text/plain");
+            let content_type = resolve(source, scopes, dynamic);
+            let content = text_body(&body.content, scopes, dynamic);
+            ensure_content_type(headers, &content_type);
+            content
+        }
+        "json" | "xml" | "html" => {
+            let content_type = match mode {
+                "json" => "application/json",
+                "xml" => "application/xml",
+                _ => "text/html",
+            };
+            let content = text_body(&body.content, scopes, dynamic);
+            ensure_content_type(headers, content_type);
+            content
+        }
+        "urlencoded" => {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for field in body.fields.iter().filter(|field| field.enabled) {
+                let key = resolve(&field.key, scopes, dynamic);
+                let value = resolve(&field.value, scopes, dynamic);
+                serializer.append_pair(&key, &value);
+            }
+            ensure_content_type(headers, "application/x-www-form-urlencoded");
+            serializer.finish()
+        }
+        "formdata" | "binary" | "graphql" => {
+            return Err(format!(
+                "unsupported request body mode '{mode}': file/multipart/binary/GraphQL bodies are outside the runner request-construction slice"
+            ));
+        }
+        other => {
+            return Err(format!("unknown request body mode: {other}"));
+        }
+    };
+    Ok(Some(bytes.into_bytes()))
+}
+
+fn build_request(
+    doc: &RequestDoc,
+    scopes: &RunScopes,
+    dynamic: &mut DynamicState,
+) -> Result<BuiltRequest, String> {
+    let method = resolve(&doc.method, scopes, dynamic)
+        .trim()
+        .to_ascii_uppercase();
     let valid_method = !method.is_empty()
         && method
             .bytes()
@@ -744,24 +1324,36 @@ fn build_request(doc: &RequestDoc, scopes: &RunScopes) -> Result<RunnerRequest, 
             "invalid HTTP method after variable resolution: {method}"
         ));
     }
-    let url = resolve(&doc.url, scopes);
+    let mut url = resolve(&doc.url, scopes, dynamic);
     if url.trim().is_empty() {
         return Err("request URL is empty after variable resolution".to_string());
     }
-    let headers = doc
+    if url.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err("request URL contains a control character".to_string());
+    }
+    let mut headers: Vec<HeaderPair> = doc
         .headers
         .iter()
         .map(|header| HeaderPair {
-            key: resolve(&header.key, scopes),
-            value: resolve(&header.value, scopes),
+            key: resolve(&header.key, scopes, dynamic),
+            value: resolve(&header.value, scopes, dynamic),
         })
         .collect();
-    Ok(RunnerRequest {
-        request_id: doc.id.clone(),
-        name: doc.name.clone(),
-        method,
-        url,
-        headers,
+    validate_headers(&headers)?;
+    let mut derived_secrets = apply_auth(&doc.auth, scopes, dynamic, &mut headers, &mut url)?;
+    derived_secrets.extend(apply_cookies(&doc.cookies, scopes, dynamic, &mut headers)?);
+    let body = build_body(&doc.body, scopes, dynamic, &mut headers)?;
+    validate_headers(&headers)?;
+    Ok(BuiltRequest {
+        request: RunnerRequest {
+            request_id: doc.id.clone(),
+            name: doc.name.clone(),
+            method,
+            url,
+            headers,
+            body,
+        },
+        derived_secrets,
     })
 }
 
@@ -775,6 +1367,46 @@ fn request_json(request: &RunnerRequest) -> Value {
             "enabled": true,
         })).collect::<Vec<_>>(),
     })
+}
+
+fn is_sensitive_header_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+    )
+}
+
+fn redact_observed_url(url: &str, secrets: &[String], derived: &[String]) -> String {
+    let mut redacted = crate::privacy::scrub_secret_text(url, secrets);
+    // The shared privacy scrubber deliberately skips secrets shorter than four
+    // characters. Auth-derived values must never leak even when short, so
+    // remove those only from the query portion to avoid corrupting the host.
+    for secret in derived.iter().filter(|value| {
+        !value.is_empty() && value.chars().count() < crate::privacy::MIN_SECRET_SCRUB_LEN
+    }) {
+        if let Some(query_start) = redacted.find('?') {
+            let encoded = utf8_percent_encode(secret, URI_COMPONENT_SET).to_string();
+            let (head, tail) = redacted.split_at(query_start);
+            let scrubbed_tail = tail.replace(encoded.as_str(), "[REDACTED]");
+            redacted = format!("{head}{scrubbed_tail}");
+        }
+    }
+    redacted
+}
+
+fn redact_observed_header(
+    name: &str,
+    value: &str,
+    secrets: &[String],
+    derived: &[String],
+) -> String {
+    if is_sensitive_header_name(name) {
+        return "[REDACTED]".to_string();
+    }
+    if derived.iter().any(|secret| secret == value) {
+        return "[REDACTED]".to_string();
+    }
+    crate::privacy::scrub_secret_text(value, secrets)
 }
 
 fn parse_request_headers(value: &Value) -> Result<Vec<HeaderPair>, String> {
@@ -825,6 +1457,14 @@ fn apply_request_mutation(
     if updated.get("headers").is_some() && updated.get("headers") != initial.get("headers") {
         request.headers = parse_request_headers(&updated["headers"])?;
     }
+    if request
+        .url
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return Err("pre-request script set a request URL with a control character".to_string());
+    }
+    validate_headers(&request.headers)?;
     Ok(())
 }
 
@@ -954,12 +1594,19 @@ fn run_attempt(
     attempt: u32,
     base_scope: &RunScopes,
     transport: &dyn RunnerTransport,
+    attempt_started_ms: u64,
     cancel: &CancellationToken,
     observed: &mut Vec<ObservedRequest>,
     next_request: &mut Option<NextRequest>,
     legacy_postman_used: &mut bool,
+    derived_out: &mut Vec<String>,
 ) -> AttemptOutcome {
     *next_request = None;
+    derived_out.clear();
+    // Use the case's already-sampled start timestamp instead of reading the
+    // clock again here: existing cancellation tests model a cancel arriving
+    // in exact clock-read gaps between attempts.
+    let mut dynamic = DynamicState::new(attempt_started_ms);
     if cancel.is_cancelled() {
         return cancelled_outcome(Vec::new(), None, false);
     }
@@ -968,7 +1615,7 @@ fn run_attempt(
 
     // Pre-request scripts run before the final request is sent. Their writes
     // stay in this attempt and only commit if the final attempt completes.
-    let mut preliminary = match build_request(doc, &scopes) {
+    let mut preliminary = match build_request(doc, &scopes, &mut dynamic) {
         Ok(request) => request,
         Err(message) => {
             return AttemptOutcome {
@@ -985,8 +1632,9 @@ fn run_attempt(
         }
     };
     if doc.scripts.enabled && !doc.scripts.pre_request.trim().is_empty() {
-        let initial = request_json(&preliminary);
-        let secret_values = scopes.effective_secret_values();
+        let initial = request_json(&preliminary.request);
+        let mut secret_values = scopes.effective_secret_values();
+        secret_values.extend(preliminary.derived_secrets.iter().cloned());
         let outcome = crate::scripts::execute_with_secrets_cancellable(
             "pre",
             &doc.scripts.pre_request,
@@ -1017,7 +1665,7 @@ fn run_attempt(
         }
         apply_next_request(&outcome, next_request);
         scopes.apply(&outcome);
-        preliminary = match build_request(doc, &scopes) {
+        preliminary = match build_request(doc, &scopes, &mut dynamic) {
             Ok(request) => request,
             Err(message) => {
                 return AttemptOutcome {
@@ -1034,7 +1682,9 @@ fn run_attempt(
             }
         };
         if let Some(updated) = outcome.request.as_ref() {
-            if let Err(message) = apply_request_mutation(&mut preliminary, &initial, updated) {
+            if let Err(message) =
+                apply_request_mutation(&mut preliminary.request, &initial, updated)
+            {
                 return AttemptOutcome {
                     end: AttemptEnd::Error {
                         code: "script_error".to_string(),
@@ -1053,18 +1703,30 @@ fn run_attempt(
         return cancelled_outcome(Vec::new(), None, tainted);
     }
 
-    let request = preliminary;
+    let BuiltRequest {
+        request,
+        derived_secrets,
+    } = preliminary;
+    *derived_out = derived_secrets.clone();
+    let mut observed_secrets = scopes.effective_secret_values();
+    observed_secrets.extend(derived_secrets.iter().cloned());
+    let observed_url = redact_observed_url(&request.url, &observed_secrets, &derived_secrets);
     observed.push(ObservedRequest {
         request_id: request.request_id.clone(),
         iteration,
         occurrence,
         attempt,
         method: request.method.clone(),
-        url: request.url.clone(),
+        url: observed_url,
         headers: request
             .headers
             .iter()
-            .map(|h| (h.key.clone(), h.value.clone()))
+            .map(|h| {
+                (
+                    h.key.clone(),
+                    redact_observed_header(&h.key, &h.value, &observed_secrets, &derived_secrets),
+                )
+            })
             .collect(),
     });
     let meta = AttemptMeta {
@@ -1105,7 +1767,8 @@ fn run_attempt(
     }
 
     let raw_text = String::from_utf8_lossy(&response.body).into_owned();
-    let secret_values = scopes.effective_secret_values();
+    let mut secret_values = scopes.effective_secret_values();
+    secret_values.extend(derived_secrets.iter().cloned());
     let outcome = crate::scripts::execute_with_secrets_cancellable(
         "test",
         &doc.scripts.tests,
@@ -1510,6 +2173,7 @@ pub fn execute_plan(
         let base_scope = scopes.clone();
         let mut attempt: u32 = 0;
         let mut attempt_flow: Option<NextRequest>;
+        let mut final_derived_secrets: Vec<String> = Vec::new();
         let mut final_outcome = loop {
             attempt += 1;
             attempt_flow = None;
@@ -1520,10 +2184,12 @@ pub fn execute_plan(
                 attempt,
                 &base_scope,
                 transport,
+                case_started,
                 &run_cancel,
                 &mut observed,
                 &mut attempt_flow,
                 &mut legacy_postman_used,
+                &mut final_derived_secrets,
             );
             let retryable = matches!(outcome.end, AttemptEnd::Failed | AttemptEnd::Error { .. });
             if retryable
@@ -1631,7 +2297,8 @@ pub fn execute_plan(
 
         let (response_preview, preview_reason) =
             if let Some(response) = final_outcome.response.as_ref() {
-                let secret_values = base_scope.effective_secret_values();
+                let mut secret_values = base_scope.effective_secret_values();
+                secret_values.extend(final_derived_secrets.iter().cloned());
                 compute_preview(response, &status, plan, tainted, &secret_values)
             } else {
                 (None, Some("capture_policy".to_string()))

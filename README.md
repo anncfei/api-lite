@@ -127,7 +127,7 @@ npm run release
 
 ```powershell
 npm run test:web       # 125 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具）
-npm run test:rust      # 114 个 Rust 单测 + 15 个 Runner 内核契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核）
+npm run test:rust      # 114 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个请求构造契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 #   若当前 WebView2 忽略该变量，可临时在 src-tauri/tauri.conf.json 的 main 窗口加入
@@ -143,7 +143,7 @@ E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，
 - 未签名安装包会触发 SmartScreen；生产发布建议配置 Authenticode。
 - 仅 Windows x64。
 - 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
-- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现，Runner/CLI 尚无用户入口或报告输出。v0.3.0 的未发布内核切片 A/B 只提供库内 `execute_plan` 与测试（method/url/headers、脚本断言、重试/失败/取消/时间预算的内存结果、`pm.execution.setNextRequest` 流程控制、`delayMs`/`runTimeoutMs` 实际等待与截止，以及旧别名 warning）；body/auth/cookie、taint 自由文本统一替换、持久化与 JSON/JUnit 报告落盘尚未实现，不得把当前构建当作可用 Runner。
+- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现，Runner/CLI 尚无用户入口或报告输出。v0.3.0 的未发布内核切片 A/B/C 只提供库内 `execute_plan` 与测试（method/url/headers、脚本断言、重试/失败/取消/时间预算的内存结果、`pm.execution.setNextRequest` 流程控制、`delayMs`/`runTimeoutMs` 实际等待与截止、旧别名 warning，以及 `none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与 observed/preview 脱敏）；文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现构造在传输前显式拒绝；taint 自由文本统一替换、持久化与 JSON/JUnit 报告落盘尚未实现，不得把当前构建当作可用 Runner。
 - 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
 
 ## 目录
