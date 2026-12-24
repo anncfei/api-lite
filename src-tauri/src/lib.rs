@@ -1,3 +1,4 @@
+pub mod cli;
 mod commands;
 mod crypto;
 mod db;

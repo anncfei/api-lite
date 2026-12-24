@@ -3,6 +3,26 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 内核切片 E（CLI `run` 最小闭环）
+
+日期：2026-12-25（Asia/Shanghai）
+
+状态：**未发布，仅源码构建的 `apilite-cli` 与库内 CLI 适配器**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未接入 GUI Runner 或 Tauri 命令，未实现 `persistScriptWrites` 持久化与 `reportCommitted` 适配器字段。`apilite-cli` 不随 0.2.10 安装包发布。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | 新增 `src-tauri/src/cli.rs`、`src-tauri/src/bin/apilite-cli.rs` 与 `src-tauri/tests/cli_contract.rs`（`lib.rs` 导出 `pub mod cli`）。`apilite-cli run --workspace <path\|-> --collection <id>` 读取 `WorkspaceSnapshot` JSON（文件或 stdin）并调用同一 `execute_plan`；参数解析、报告写入、stdout/stderr 限量和真实 reqwest `RunnerTransport` 适配器均在 CLI 模块内，无第二套执行/脱敏规则。 |
+| 模块单测 | `cli.rs` 新增 6 项：`utf8_truncation_never_splits_a_character_and_respects_the_byte_limit`、`single_line_replaces_terminal_controls_and_line_separators`、`case_line_is_bounded_single_line_and_scrubs_its_id_and_reason`、`progress_budget_truncates_once_and_keeps_the_notice_within_budget`、`summary_lines_scrub_untrusted_reason_text`、`cancelled_run_returns_exit_three_and_a_cancelled_summary`；Rust 库单测合计 124 |
+| CLI 契约测试 | `src-tauri/tests/cli_contract.rs` 共 6 项全部通过，启动真实 `CARGO_BIN_EXE_apilite-cli` 并使用本机回环 HTTP 服务：`passing_run_prints_redacted_summary_and_writes_json_and_junit`、`failing_assertion_returns_exit_one_and_failed_reports`、`invalid_configuration_returns_exit_two_before_writing_reports`、`report_write_failure_returns_exit_four_and_redacts_stderr_paths`、`help_runs_without_workspace_and_exits_zero`、`summary_only_prints_exactly_the_two_summary_lines`。覆盖 pass/fail/config/report-write-failure 退出码、stdout 机密值缺席、真实 JSON/JUnit 报告落盘与失败路径脱敏 |
+| 夹具覆盖 | 仍为 18 个场景：10 个行为场景、4 个配置拒绝、4 个报告场景；由既有 `runner_contract.rs`（15）、`runner_request_contract.rs`（6）、`runner_report_contract.rs`（4）驱动，CLI 契约以最小快照覆盖适配器闭环。CLI 不新增 golden fixture，依赖 CLI 消费者、`reportCommitted` 或 stdout/stderr 的 future checks 不计为通过 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 124 个库单测 + 15 个既有内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 4 个报告契约 = 155（另 main 0、doc 0）；Vite 生产构建成功。Web 125 + Rust 155 + E2E 16 共 **296** 项通过 |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过（在 `scripts/with-msvc.ps1` 构建环境下运行，无警告）；`git diff --check` 通过 |
+| E2E 回归 | 启动已安装的 v0.2.10（`D:\softs\ApiLite\apilite.exe`，ProductVersion 0.2.10）并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路）；测试后已停止进程。该结果只证明既有桌面功能未回归，**不证明 CLI 已接入应用或随安装包发布** |
+| 已实现范围 | `run` 支持 `--environment <id>`、可重复 `--request <id>`、`--iterations 1..=10000`、`--failure-policy continue\|bail`、`--max-attempts 1..=5`、`--delay-ms 0..=60000`、`--run-timeout-ms 1..=1800000`、`--capture none\|failures\|all`、`--preview-bytes 0..=4096`、可重复 `--var KEY=VALUE`、显式 `--inherit-process-env`、`--summary-only`、`--json <path>`、`--junit <path>`、`--help/-h`。退出码 0 通过、1 断言/请求失败、2 用法/加载/配置、3 取消、4 内部/报告/输出失败；`--json`/`--junit` 不能同路径；报告写失败先输出脱敏 stderr，再以 `mark_report_write_failed` 使结果 `status=error`/退出码 4。stdout 默认每物化用例一行（`case <id> status=... durationMs=... reason=...`）加两行汇总，每行 ≤512 字节（含换行）、进度部分总量 ≤4 MiB（超限停止追加并输出截断提示）；stderr 单行 ≤1024 字节；workspace 输入 ≤64 MiB。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、无持久 cookie jar、不持久化脚本写入、不加载网络脚本；`--inherit-process-env` 是显式 opt-in，`--var` 覆盖继承值。进程 Ctrl+C/Ctrl-Break 取消通过 `CancellationToken` 传播到在途请求和响应体读取；错误输出均脱敏后截断，响应体沿用 300 MiB 硬上限 |
+| 未交付/注意事项 | 仅 Windows x64 源码二进制（`cargo build --manifest-path src-tauri/Cargo.toml --bin apilite-cli`），未打包进安装包，无可下载 Release 资产；只接受 `WorkspaceSnapshot` JSON，不是 Postman/OpenAPI 导入器。无 Tauri 命令、GUI Runner、最近运行摘要、`reportCommitted`、`persistScriptWrites` 持久化；multipart/文件上传/二进制/GraphQL body、OAuth2、系统代理/凭据自动发现不支持且按内核约定处理。真实 OS 信号注册、stdin 输入和 `--inherit-process-env` 未有专门集成测试；取消由 `run_with_io` 注入 token 覆盖，CLI 进程级信号监听仅编译/启动验证，不将未测组合写成已验收。既有 `runner_contract.rs` 匹配器仍跳过 `junit`、`reportCommitted`、`persistenceMutations` |
+
+本切片是 v0.3.0 的第五个内核实现增量，不是完整 ADR-0005 验收，不创建 tag、不构建或上传安装包。市场核验到 2026-12-25：`postman-cli` 1.104.0、`@usebruno/cli` 4.4.0、`@hoppscotch/cli` 0.31.4 与 Apifox changelog 2.8.55-alpha.1（2026-11-09）均无新变化。
+
 ## 未发布切片：v0.3.0 内核切片 D（报告契约、统一 taint 与报告写失败退出码）
 
 日期：2026-12-24（Asia/Shanghai）
