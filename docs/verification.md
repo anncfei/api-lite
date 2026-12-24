@@ -3,6 +3,25 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 内核切片 D（报告契约、统一 taint 与报告写失败退出码）
+
+日期：2026-12-24（Asia/Shanghai）
+
+状态：**未发布，仅库内内核/报告 API 与测试**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未接入 Tauri 命令、CLI 或 GUI Runner，未实现 `persistScriptWrites` 持久化与 `reportCommitted` 适配器字段。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | 新增 `src-tauri/src/report.rs`（`lib.rs` 导出 `pub mod report`）：`RunReport::from_result`、`to_json_bytes`、`to_junit_bytes`、`write_report_files`；`src-tauri/src/runner.rs`：tainted 自由文本统一替换为 `[REDACTED: secret read]`、warnings 变体擦除、诊断文本先脱敏后按 UTF-8 边界截到 1024 字节、`ErrorInfo.message` 恒存在、`RunResult::mark_report_write_failed`；`src-tauri/tests/runner_report_contract.rs`：新增 4 项真实内核集成测试 |
+| 单测与集成测试 | `report.rs` 新增 4 项单测（UTC 毫秒时间戳、三位小数耗时、XML 转义与非法控制字符剔除、UTF-8 截断边界）；`src-tauri/tests/runner_report_contract.rs` 4 项全部通过：`report_fixtures_match_contract_and_write_clean_reports`、`report_write_failure_marks_internal_error_and_leaves_no_partial_file`、`oversized_json_is_rejected_but_junit_still_renders_without_previews`、`junit_maps_skipped_and_cancelled_and_escapes_text`；既有 `runner_contract.rs` 15 项、`runner_request_contract.rs` 6 项与其余 lib 单测同时通过 |
+| 夹具覆盖 | 18 个场景全部启用：10 个行为场景（`VAR-01`、`ASSERT-01/02`、`ERR-01/02/03`、`FLOW-01`–`FLOW-04`）、4 个配置拒绝（`CONFIG-01`–`CONFIG-04`）与 4 个报告场景（`REPORT-01`–`REPORT-04`）。`REPORT-01`–`03` 由真实内核驱动后经报告 API 落盘到临时目录，逐字段部分匹配 expected 并扫描 JSON/JUnit 禁止子串；`REPORT-04` 用缺父目录的真实 I/O 失败替代夹具 `failWith` 注入，验证 `status=error`、退出码 4、`termination.reason=report_write_failed`、原 cases/summary 保留且无部分文件。依赖 CLI/GUI 消费者、`reportCommitted` 或 stdout/stderr 的 future checks 不计为通过 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 118 个库单测 + 15 个既有内核契约 + 6 个请求构造契约 + 4 个报告契约 = 143（另 main 0、doc 0）；Vite 生产构建成功。加 E2E 16 项共 284 项通过 |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过（无警告）；`git diff --check` 通过 |
+| E2E 回归 | 启动已安装的 v0.2.10（`D:\softs\ApiLite\apilite.exe`，ProductVersion 0.2.10）并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路）；测试后已停止进程。该结果只证明既有桌面功能未回归，**不证明切片 D 报告 API 已接入应用** |
+| 已实现范围 | JSON 报告固定字段顺序：`schemaVersion`（`apilite.runner.report/v1`）、`runId`（UUID）、UTC 毫秒 RFC3339 `startedAt`/`finishedAt`、`durationMs`、`status`、`exitCode`、`plan`（不含 `runtimeVariables`）、`termination`、`summary`、`cases`、`warnings`。JUnit：testsuites/testsuite 计数与顶层耗时、`apilite.<collectionId>` 类名与 `<requestId>#<iteration>.<occurrence>`、三位小数耗时、`apilite.status`/`apilite.exitCode` properties、failure/error/skipped 映射、XML 1.0 转义并剔除非法控制字符、不含响应预览。渲染或序列化超过 16 MiB 返回 `report_write_failed` 而不截断；`write_report_files` 先渲染校验所有目标，再以同目录临时文件 + rename 原子替换，失败清理临时文件。tainted 用例的断言名、断言错误与 `error.message` 统一为 `[REDACTED: secret read]`，`responsePreview` 省略并标 `secret_taint`，hash/bytes 保留；warnings 与未 taint 文本按已知 secret 变体擦除后截到 1024 字节 |
+| 未交付/注意事项 | 仅库内 API：无 Tauri 命令、CLI、GUI Runner 或最近运行摘要、`reportCommitted`、`persistScriptWrites` 持久化；报告写出需由后续 CLI/UI 调用 `write_report_files` 并在失败时调用 `mark_report_write_failed` 才成为用户可见结果。JUnit 的 `failure` 文本由失败断言 ID 与脱敏/截断后的错误文本拼接；`warnings` 为运行级列表，无逐用例 taint 标记，故只做变体擦除。既有 `runner_contract.rs` 匹配器仍跳过 `junit`、`reportCommitted`、`persistenceMutations`，报告断言只由 `runner_report_contract.rs` 覆盖 |
+
+本切片是 v0.3.0 的第四个内核实现增量，不是完整 ADR-0005 验收，不创建 tag、不构建或上传安装包。
+
 ## 未发布切片：v0.3.0 内核切片 C（请求构造广度与敏感值边界）
 
 日期：2026-12-23（Asia/Shanghai）

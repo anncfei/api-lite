@@ -7,6 +7,7 @@ mod models;
 mod paths;
 mod privacy;
 mod redact;
+pub mod report;
 pub mod runner;
 mod scripts;
 mod state;
