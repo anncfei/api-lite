@@ -31,6 +31,14 @@ pub const MAX_RUN_TIMEOUT_MS: u64 = 1_800_000;
 pub const MAX_CONCURRENCY: u32 = 1;
 pub const MAX_PREVIEW_BYTES: u32 = 4_096;
 
+/// Fixed replacement for free-text diagnostics produced by a case whose final
+/// attempt read a secret (ADR-0005 §7.1). Stable ids, statuses, reason codes
+/// and response metadata are intentionally kept.
+pub const TAINTED_FREE_TEXT: &str = "[REDACTED: secret read]";
+
+/// Per-string byte bound for names, errors and warnings after secret scrubbing.
+pub const MAX_DIAGNOSTIC_TEXT_BYTES: usize = 1_024;
+
 /// Exit code for a configuration rejection. No scripts, transport or persistence
 /// are reached when this is returned.
 pub const EXIT_CONFIG: u8 = 2;
@@ -570,7 +578,6 @@ pub struct ResponsePreview {
 pub struct ErrorInfo {
     pub code: String,
     pub phase: ErrorPhase,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -640,6 +647,19 @@ impl RunResult {
     /// completed result with exit code 1. Errors are represented in cases.
     pub fn exit_code(&self) -> u8 {
         self.exit_code
+    }
+
+    /// Mark the run after report serialization or file I/O failed. Internal/IO
+    /// failures dominate every earlier outcome with exit code 4, while the
+    /// original cases and summary stay observable for diagnosis. No report
+    /// bytes are produced by this call.
+    pub fn mark_report_write_failed(&mut self, message: Option<&str>) {
+        self.status = RunStatus::Error;
+        self.exit_code = 4;
+        self.termination = Termination {
+            reason: "report_write_failed".to_string(),
+            message: message.map(|text| truncate_diagnostic(text, MAX_DIAGNOSTIC_TEXT_BYTES)),
+        };
     }
 }
 
@@ -2086,6 +2106,48 @@ fn compute_preview(
     )
 }
 
+/// Truncate to at most `limit` bytes without splitting a UTF-8 code point.
+pub(crate) fn truncate_diagnostic(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+fn scrub_free_text(text: &str, secret_values: &[String], tainted: bool) -> String {
+    if tainted {
+        return TAINTED_FREE_TEXT.to_string();
+    }
+    let scrubbed = crate::privacy::scrub_secret_text(text, secret_values);
+    truncate_diagnostic(&scrubbed, MAX_DIAGNOSTIC_TEXT_BYTES)
+}
+
+/// Apply ADR-0005 §7.1 to the free-text fields of one final case result. The
+/// scrubbing list is the one effective for the final attempt (scope secrets and
+/// credentials derived from them); it is applied before the 1024-byte bound.
+fn sanitize_free_text(
+    assertions: &mut [AssertionResult],
+    error: &mut Option<ErrorInfo>,
+    tainted: bool,
+    secret_values: &[String],
+) {
+    for assertion in assertions.iter_mut() {
+        assertion.name = scrub_free_text(&assertion.name, secret_values, tainted);
+        if let Some(message) = assertion.error.as_mut() {
+            *message = scrub_free_text(message, secret_values, tainted);
+        }
+    }
+    if let Some(info) = error.as_mut() {
+        if let Some(message) = info.message.as_mut() {
+            *message = scrub_free_text(message, secret_values, tainted);
+        }
+    }
+}
+
 /// Execute one already-parsed plan against a snapshot. Validation is complete
 /// before any transport call or script evaluation. The returned value is an
 /// in-memory result model only; no report is written by this function.
@@ -2107,6 +2169,7 @@ pub fn execute_plan(
     let mut observed: Vec<ObservedRequest> = Vec::new();
     let mut occurrences: BTreeMap<(String, u32), u32> = BTreeMap::new();
     let mut legacy_postman_used = false;
+    let mut seen_secret_values: Vec<String> = Vec::new();
     let request_count = resolved.requests.len();
     let mut iteration: u32 = 0;
     let mut cursor: usize = 0;
@@ -2295,10 +2358,21 @@ pub fn execute_plan(
             }
         }
 
+        let mut secret_values = base_scope.effective_secret_values();
+        secret_values.extend(final_derived_secrets.iter().cloned());
+        seen_secret_values.extend(secret_values.iter().cloned());
+        // All free-text diagnostics are scrubbed before their UTF-8 byte
+        // truncation. A tainted case replaces them with one fixed marker so a
+        // script cannot leak a sliced/concatenated secret through a name, an
+        // assertion error or an error message.
+        sanitize_free_text(
+            &mut final_outcome.assertions,
+            &mut error,
+            tainted,
+            &secret_values,
+        );
         let (response_preview, preview_reason) =
             if let Some(response) = final_outcome.response.as_ref() {
-                let mut secret_values = base_scope.effective_secret_values();
-                secret_values.extend(final_derived_secrets.iter().cloned());
                 compute_preview(response, &status, plan, tainted, &secret_values)
             } else {
                 (None, Some("capture_policy".to_string()))
@@ -2441,7 +2515,7 @@ pub fn execute_plan(
             .count() as u32;
     }
     let duration_ms = clock.now_ms().saturating_sub(started_ms);
-    let warnings = if legacy_postman_used {
+    let mut warnings = if legacy_postman_used {
         vec![RunWarning {
             code: "legacy_postman_api".to_string(),
             message: "postman.setNextRequest is a legacy alias; prefer pm.execution.setNextRequest"
@@ -2450,6 +2524,9 @@ pub fn execute_plan(
     } else {
         Vec::new()
     };
+    for warning in &mut warnings {
+        warning.message = scrub_free_text(&warning.message, &seen_secret_values, false);
+    }
     Ok(RunResult {
         duration_ms,
         status,
