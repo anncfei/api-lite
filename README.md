@@ -111,6 +111,19 @@ npm run release
 
 详细说明见 [docs/updates.md](docs/updates.md)。
 
+## 命令行 Runner（未发布）
+
+`apilite-cli` 是 v0.3.0 的首个用户入口，目前只提供源码构建，**不随 0.2.10 安装包发布**，也不包含 GUI Runner：
+
+```powershell
+cargo build --manifest-path src-tauri/Cargo.toml --bin apilite-cli
+.\src-tauri\target\debug\apilite-cli.exe run --workspace snapshot.json --collection <collectionId> --json report.json --junit report.xml
+```
+
+`--workspace` 接受 Rust 内核的 `WorkspaceSnapshot` JSON 文件或 `-`（stdin），不是 Postman 导出文件。可用 `--environment`、可重复的 `--request`、`--iterations`、`--failure-policy`、`--max-attempts`、`--delay-ms`、`--run-timeout-ms`、`--capture`、`--preview-bytes`、`--var KEY=VALUE`、`--inherit-process-env`、`--summary-only` 控制运行和输出；完整选项以 `apilite-cli run --help` 为准。退出码沿用 0 通过、1 断言/请求失败、2 用法/加载/配置错误、3 取消、4 内部/报告写入失败，优先级以 [ADR-0005](docs/decisions/runner.md) 为准。
+
+stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、请求头或脚本源码；`--json` / `--junit` 写脱敏报告。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、不持久化脚本变量；`--inherit-process-env` 是显式 opt-in。尚无 GUI Runner、Tauri 命令、`persistScriptWrites`/`reportCommitted` 接入，文件上传/multipart/二进制/GraphQL body 与 OAuth2 等请求构造仍显式拒绝；没有发布 v0.3.0。
+
 ## 数据与日志
 
 | 内容 | 路径 |
@@ -127,7 +140,7 @@ npm run release
 
 ```powershell
 npm run test:web       # 125 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具）
-npm run test:rust      # 118 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个请求构造契约 + 4 个报告契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告）
+npm run test:rust      # 124 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 4 个报告契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 #   若当前 WebView2 忽略该变量，可临时在 src-tauri/tauri.conf.json 的 main 窗口加入
@@ -143,7 +156,7 @@ E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，
 - 未签名安装包会触发 SmartScreen；生产发布建议配置 Authenticode。
 - 仅 Windows x64。
 - 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
-- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现，Runner/CLI 尚无用户入口。v0.3.0 的未发布内核切片 A/B/C/D 只提供库内 `execute_plan` 与报告 API 及测试（method/url/headers、脚本断言、重试/失败/取消/时间预算的内存结果、`pm.execution.setNextRequest` 流程控制、`delayMs`/`runTimeoutMs` 实际等待与截止、旧别名 warning、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与 observed/preview 脱敏、`RunReport` JSON/JUnit 序列化与原子落盘、taint 自由文本统一 `[REDACTED: secret read]`、报告写失败 `status=error`/退出码 4）；报告 API 未接入 Tauri 命令或界面。文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现构造在传输前显式拒绝；`persistScriptWrites`、最近运行摘要、`reportCommitted`、CLI 安全输出与 GUI Runner 尚未实现，不得把当前构建当作可用 Runner。
+- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现。v0.3.0 的未发布内核切片 A/B/C/D/E 已提供 `execute_plan`、报告 API、`apilite-cli run` 与测试（method/url/headers、脚本断言、重试/失败/取消/时间预算的内存结果、`pm.execution.setNextRequest` 流程控制、`delayMs`/`runTimeoutMs` 实际等待与截止、旧别名 warning、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与 observed/preview 脱敏、`RunReport` JSON/JUnit 序列化与原子落盘、taint 自由文本统一 `[REDACTED: secret read]`、报告写失败 `status=error`/退出码 4、CLI 有界脱敏输出与报告写失败退出码 4）。CLI 仅接受 `WorkspaceSnapshot` JSON、未随安装包发布；报告 API 未接入 Tauri 命令或界面。文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现构造在传输前显式拒绝；`persistScriptWrites`、最近运行摘要、`reportCommitted` 与 GUI Runner 尚未实现，不得把当前安装包当作带 Runner 的发布版本。
 - 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
 
 ## 目录
