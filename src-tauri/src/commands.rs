@@ -2,6 +2,8 @@ use crate::db::Db;
 use crate::error::AppResult;
 use crate::http;
 use crate::models::{HttpEvent, ScriptOutcome, ScriptRunArgs, SendArgs, WsConnectArgs};
+use crate::runner::{RunPlan, WorkspaceSnapshot};
+use crate::runner_service::{RunnerCancelled, RunnerSnapshot, RunnerStarted};
 use crate::scripts;
 use crate::state::AppState;
 use crate::ws;
@@ -438,4 +440,28 @@ pub fn window_focus(app: AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+// Keep plan validation, result snapshots and command serialization off the
+// native event loop; the service methods themselves never await the worker.
+#[tauri::command(async)]
+pub fn runner_start(
+    plan: RunPlan,
+    workspace: WorkspaceSnapshot,
+    state: State<'_, AppState>,
+) -> Result<RunnerStarted, String> {
+    state.runner.start(plan, workspace).map_err(err_string)
+}
+
+#[tauri::command(async)]
+pub fn runner_poll(run_id: String, state: State<'_, AppState>) -> Result<RunnerSnapshot, String> {
+    state.runner.poll(&run_id).map_err(err_string)
+}
+
+#[tauri::command(async)]
+pub fn runner_cancel(
+    run_id: String,
+    state: State<'_, AppState>,
+) -> Result<RunnerCancelled, String> {
+    state.runner.cancel(&run_id).map_err(err_string)
 }

@@ -3,6 +3,23 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 Runner Tauri 适配器（切片 G 后端）
+
+日期：2026-12-29（Asia/Shanghai）
+
+状态：**未发布，仅 Tauri 后端服务/命令与测试**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；前端尚未调用新命令，没有 Runner UI、IPC 类型、按需加载改动或打包产物；未实现 `reportCommitted`、`persistScriptWrites` 或跨进程历史。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | 新增 `src-tauri/src/runner_service.rs`（`lib.rs` 导出 `pub mod runner_service`）：`RunnerService::start(plan, workspace)` 在创建线程/传输前同步校验计划；同一时间最多一个运行，忙时返回 `runner_busy`；终态后替换运行并递增十六进制 `runId`；`poll(runId)` 返回当前运行的 `runId`、`running`/`cancelling`/`completed` 阶段、`RunProgressSnapshot` 与至多一个内核 `RunResult`/`RunnerFailure`，旧或未知 ID 返回 `runner_not_found`；`cancel(runId)` 只设置协作取消令牌并幂等返回 `accepted`。worker 通过工厂取得与 CLI 相同的受限 `ReqwestTransport`（`cli::new_runner_transport` 仅公开 crate 内工厂），复用 `execute_plan_with_progress`、`SystemClock` 和 `RunProgress`，以 `catch_unwind` 将意外 panic 收敛为 `runner_panic`/退出码 4 且不复制 panic 文本；服务/运行 drop 取消并 join worker。`AppState` 新增 `Arc<RunnerService>`；`commands.rs` 注册经 `#[tauri::command(async)]` 标记的 `runner_start`/`runner_poll`/`runner_cancel`，窗口关闭与进程退出调用 `cancel_all`；`runner.rs` 只增加 `validate_run_plan` 封装 |
+| 服务契约 | 新增 `src-tauri/tests/runner_service_contract.rs` 4 项全部通过：`completed_run_exposes_kernel_result_progress_and_idempotent_cancel`、`busy_cancel_and_replacement_never_relabel_a_run`、`invalid_plan_is_rejected_before_spawning_or_consuming_an_id`、`worker_panic_is_contained_as_a_stable_failure_not_a_live_run`。覆盖真实内核后台完成、进度终态、忙态、取消、替换后旧 ID 失效、无效计划不创建 worker 且不消耗编号、panic 收敛与负载不泄露 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 127 个库单测 + 15 个既有内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 + 4 个 Runner 服务契约 = **172**；Vite 生产构建成功。Web 125 + Rust 172 + E2E 16 共 **313** 项通过（本轮新增服务契约 4 项） |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；严格 clippy `-D warnings` 经 `scripts/with-msvc.ps1` 使用完整命令字符串运行通过；`git diff --check` 通过（提交前检查） |
+| E2E 回归 | 启动已安装的 v0.2.10（`D:\softs\ApiLite\apilite.exe`）并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路），随后停止进程。该结果只证明旧桌面功能未回归，**不证明新命令已被前端调用或随安装包发布** |
+| 未交付/注意事项 | 本轮只完成后端适配器，未做前端 IPC/UI/按需加载；命令只返回内核结果与进度，不写报告文件、不填充 `reportCommitted`、不持久化脚本变量或最近摘要；取消是协作式的，终态由内核决定；`runner_start`/`runner_poll` 的相位与旧 `runId` 规则由服务测试验证，未做真实 WebView 调用新命令的动态验收；未改版本号、依赖、schema、打包/签名/更新配置，未打 tag、未构建或发布安装包 |
+
+2026-12-29 官方源核验：npm `postman-cli` 最新 `1.104.0`（发布 2026-12-22T12:35:19Z）、`@usebruno/cli` `4.4.0`（2026-11-24）、`@hoppscotch/cli` `0.31.4`（2026-08-28）；GitHub 最新 Release Bruno `v4.4.0`、Hoppscotch `2026.11.1`；Apifox 官方 changelog 重新实取最新显示 **`2.8.61-alpha.1`（2026-12-22）**（还有 2.8.59/2.8.58/2.8.57/2.8.56，修正此前只记录 2.8.55-alpha.1 的旧快照）。12-28 至 12-29 窗口未见新的官方发布；该更正不改变已批切片顺序，也不引用未核验的套餐/额度或宣称功能对齐。
+
 ## 未发布切片：v0.3.0 内核切片 F（有界进度、报告提交与最近运行摘要）
 
 日期：2026-12-28（Asia/Shanghai）
