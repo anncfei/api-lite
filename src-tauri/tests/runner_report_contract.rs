@@ -1,4 +1,5 @@
-//! Contract tests for the v0.3 run report slice (ADR-0005 §6.1/§6.2/§7.1).
+//! Contract tests for the v0.3 report commits and observable kernel lifecycle
+//! (ADR-0005 §6.1/§6.2/§7.1 and the report/lifecycle fixtures).
 //!
 //! REPORT-01..03 drive the real execution kernel with the shared golden
 //! fixtures and then exercise the public report API: JSON + JUnit are written
@@ -11,13 +12,16 @@ use std::cell::RefCell;
 use std::fs;
 
 use apilite_lib::report::{
-    write_report_files, ReportFormat, RunReport, MAX_REPORT_BYTES, REPORT_SCHEMA_VERSION,
-    REPORT_WRITE_FAILED,
+    commit_run_report, write_report_files, RecentRunHistory, ReportFormat, RunReport,
+    MAX_RECENT_RUNS, MAX_REPORT_BYTES, REPORT_SCHEMA_VERSION, REPORT_WRITE_FAILED,
 };
 use apilite_lib::runner::{
-    execute_plan, AttemptMeta, CaseResult, CaseStatus, FailurePolicy, HeaderPair, RunPlan,
-    RunResult, RunStatus, RunSummary, RunnerClock, RunnerRequest, RunnerTransport,
-    TransportFailure, TransportResponse, WorkspaceSnapshot,
+    execute_plan, execute_plan_with_progress, AttemptMeta, CaseResult, CaseStatus, FailurePolicy,
+    HeaderPair, RunPlan, RunResult, RunStatus, RunSummary, RunnerClock, RunnerRequest,
+    RunnerTransport, TransportFailure, TransportResponse, WorkspaceSnapshot,
+};
+use apilite_lib::runner_progress::{
+    RunProgress, RunProgressEventKind, DEFAULT_PROGRESS_CAPACITY, MAX_PROGRESS_CAPACITY,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -146,6 +150,20 @@ fn scenario(id: &str) -> Scenario {
         .unwrap_or_else(|| panic!("scenario {id} not found"))
         .clone();
     serde_json::from_value(value).expect("scenario shape")
+}
+
+fn flow_scenario(id: &str) -> Scenario {
+    let raw = std::fs::read_to_string(format!("{RUNNER_DIR}04-flow-bail-retry.json"))
+        .expect("flow fixture suite file");
+    let value: Value = serde_json::from_str(&raw).expect("valid flow fixture JSON");
+    let scenario = value["scenarios"]
+        .as_array()
+        .expect("flow scenarios array")
+        .iter()
+        .find(|scenario| scenario["id"] == id)
+        .unwrap_or_else(|| panic!("scenario {id} not found"))
+        .clone();
+    serde_json::from_value(scenario).expect("flow scenario shape")
 }
 
 fn execute_fixture(scenario: &Scenario) -> (RunPlan, RunResult, FixtureTransport) {
@@ -564,4 +582,456 @@ fn junit_maps_skipped_and_cancelled_and_escapes_text() {
         "XML 1.0 illegal control characters must be dropped"
     );
     assert!(!junit.contains("<&"));
+}
+
+#[test]
+fn progress_events_follow_real_retry_bail_and_skip_lifecycle() {
+    let scenario = flow_scenario("FLOW-04");
+    let plan: RunPlan = serde_json::from_value(scenario.plan.clone()).expect("fixture plan");
+    let transport = FixtureTransport::new(scenario.transport);
+    let clock = FixedClock(START_MS);
+    let cancel = CancellationToken::new();
+    let progress = RunProgress::default();
+    let result = execute_plan_with_progress(
+        &plan,
+        &scenario.workspace,
+        &transport,
+        &clock,
+        &cancel,
+        &progress,
+    )
+    .expect("FLOW-04 executes");
+    assert_eq!(result.status, RunStatus::Failed);
+    assert_eq!(progress.capacity(), DEFAULT_PROGRESS_CAPACITY);
+    assert_eq!(
+        RunProgress::new(usize::MAX).capacity(),
+        MAX_PROGRESS_CAPACITY
+    );
+
+    let snapshot = progress.snapshot();
+    assert_eq!(snapshot.dropped, 0);
+    assert_eq!(snapshot.next_sequence, snapshot.events.len() as u64);
+    let sequence: Vec<u64> = snapshot.events.iter().map(|event| event.sequence).collect();
+    assert_eq!(sequence, (1..=snapshot.next_sequence).collect::<Vec<_>>());
+
+    let kinds: Vec<&RunProgressEventKind> =
+        snapshot.events.iter().map(|event| &event.event).collect();
+    assert_eq!(
+        kinds.first(),
+        Some(&&RunProgressEventKind::RunStarted { planned_cases: 4 })
+    );
+    let retries: Vec<(u32, u32)> = kinds
+        .iter()
+        .filter_map(|kind| match kind {
+            RunProgressEventKind::RetryScheduled {
+                failed_attempt,
+                next_attempt,
+                ..
+            } => Some((*failed_attempt, *next_attempt)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries, vec![(1, 2), (1, 2)]);
+    let finished: Vec<(&str, &CaseStatus, Option<&str>, u32)> = kinds
+        .iter()
+        .filter_map(|kind| match kind {
+            RunProgressEventKind::CaseFinished {
+                request_id,
+                status,
+                reason,
+                attempts,
+                ..
+            } => Some((request_id.as_str(), status, reason.as_deref(), *attempts)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        finished,
+        vec![
+            ("req-flaky", &CaseStatus::Passed, None, 2),
+            ("req-check", &CaseStatus::Passed, None, 1),
+            ("req-bail", &CaseStatus::Failed, Some("assertion_failed"), 2),
+            ("req-after", &CaseStatus::Skipped, Some("bail"), 0),
+        ]
+    );
+    match kinds.last() {
+        Some(RunProgressEventKind::RunFinished {
+            status,
+            exit_code,
+            termination_reason,
+            summary,
+        }) => {
+            assert_eq!(*status, RunStatus::Failed);
+            assert_eq!(*exit_code, 1);
+            assert_eq!(termination_reason, "bail");
+            assert_eq!(*summary, result.summary);
+        }
+        other => panic!("expected RunFinished, got {other:?}"),
+    }
+
+    // The progress channel is a closed, non-sensitive projection: assertion
+    // names and response preview fields from the real run never appear in it.
+    let serialized = serde_json::to_string(&snapshot).expect("snapshot is serializable");
+    assert!(!serialized.contains("always fails"));
+    assert!(!serialized.contains("final attempt passes"));
+    assert!(!serialized.contains("responsePreview"));
+    assert!(!serialized.contains("test:a:"));
+}
+
+#[test]
+fn a_slow_consumer_only_loses_oldest_events_and_never_blocks_execution() {
+    let scenario = flow_scenario("FLOW-01");
+    let plan: RunPlan = serde_json::from_value(scenario.plan.clone()).expect("fixture plan");
+    let transport = FixtureTransport::new(scenario.transport);
+    let clock = FixedClock(START_MS);
+    let cancel = CancellationToken::new();
+    let progress = RunProgress::new(3);
+    let result = execute_plan_with_progress(
+        &plan,
+        &scenario.workspace,
+        &transport,
+        &clock,
+        &cancel,
+        &progress,
+    )
+    .expect("FLOW-01 executes");
+    assert_eq!(result.status, RunStatus::Passed);
+    let snapshot = progress.snapshot();
+    assert_eq!(snapshot.capacity, 3);
+    assert_eq!(snapshot.events.len(), 3);
+    // runStarted + 6*(caseStarted + caseFinished) + runFinished = 14 events.
+    assert_eq!(snapshot.next_sequence, 14);
+    assert_eq!(snapshot.dropped, 11);
+    assert_eq!(
+        snapshot
+            .events
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        vec![12, 13, 14]
+    );
+    assert!(matches!(
+        &snapshot.events[2].event,
+        RunProgressEventKind::RunFinished {
+            status: RunStatus::Passed,
+            exit_code: 0,
+            summary,
+            ..
+        } if summary.total == 6 && summary.passed == 6
+    ));
+    let drained = progress.drain();
+    assert_eq!(drained.dropped, 11);
+    assert!(progress.snapshot().events.is_empty());
+}
+
+#[test]
+fn pre_cancelled_run_emits_skipped_cases_without_calling_transport() {
+    let scenario = flow_scenario("FLOW-04");
+    let plan: RunPlan = serde_json::from_value(scenario.plan.clone()).expect("fixture plan");
+    let transport = FixtureTransport::new(scenario.transport);
+    let clock = FixedClock(START_MS);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let progress = RunProgress::new(64);
+    let result = execute_plan_with_progress(
+        &plan,
+        &scenario.workspace,
+        &transport,
+        &clock,
+        &cancel,
+        &progress,
+    )
+    .expect("cancelled run is still a result");
+    assert_eq!(result.status, RunStatus::Cancelled);
+    assert_eq!(*transport.calls.borrow(), 0);
+    let snapshot = progress.snapshot();
+    assert_eq!(
+        snapshot
+            .events
+            .iter()
+            .filter(|event| matches!(&event.event, RunProgressEventKind::CaseFinished { status: CaseStatus::Skipped, reason, .. } if reason.as_deref() == Some("run_cancelled")))
+            .count(),
+        4
+    );
+    assert!(matches!(
+        snapshot.events.last().map(|event| &event.event),
+        Some(RunProgressEventKind::RunFinished {
+            status: RunStatus::Cancelled,
+            exit_code: 3,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_rejected_configuration_does_not_emit_or_reset_progress() {
+    let progress = RunProgress::new(8);
+    let scenario = flow_scenario("FLOW-01");
+    let valid_plan: RunPlan = serde_json::from_value(scenario.plan.clone()).expect("fixture plan");
+    let clock = FixedClock(START_MS);
+    let cancel = CancellationToken::new();
+    execute_plan_with_progress(
+        &valid_plan,
+        &scenario.workspace,
+        &FixtureTransport::new(scenario.transport),
+        &clock,
+        &cancel,
+        &progress,
+    )
+    .expect("valid run seeds the buffer");
+    let before = progress.snapshot();
+    assert_eq!(before.events.len(), 8);
+    assert!(before.next_sequence > 8);
+    let plan = RunPlan {
+        collection_id: "missing-collection".to_string(),
+        ..RunPlan::default()
+    };
+    let error = execute_plan_with_progress(
+        &plan,
+        &WorkspaceSnapshot::default(),
+        &FixtureTransport::new(Vec::new()),
+        &clock,
+        &cancel,
+        &progress,
+    )
+    .expect_err("missing collection is a configuration rejection");
+    assert!(!error.message.is_empty());
+    let snapshot = progress.snapshot();
+    assert_eq!(snapshot.events, before.events);
+    assert_eq!(snapshot.dropped, before.dropped);
+    assert_eq!(snapshot.next_sequence, before.next_sequence);
+}
+
+#[test]
+fn commit_success_writes_targets_replaces_old_files_and_records_safe_history() {
+    let scenario = scenario("REPORT-01");
+    let (plan, mut result, _transport) = execute_fixture(&scenario);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let json_path = directory.path().join("report.json");
+    let junit_path = directory.path().join("report.xml");
+    fs::write(&json_path, b"old json").expect("seed old json");
+    fs::write(&junit_path, b"old xml").expect("seed old xml");
+    let mut history = RecentRunHistory::new();
+    let report = commit_run_report(
+        &plan,
+        &mut result,
+        "run-commit-ok",
+        START_MS,
+        &[
+            (ReportFormat::Json, json_path.as_path()),
+            (ReportFormat::Junit, junit_path.as_path()),
+        ],
+        Some(&mut history),
+    )
+    .expect("commit succeeds");
+
+    assert_eq!(report.status, RunStatus::Passed);
+    assert_eq!(result.status, RunStatus::Passed);
+    assert_eq!(report.exit_code, 0);
+    assert_eq!(
+        fs::read(&json_path).expect("new json"),
+        report.to_json_bytes().expect("render json")
+    );
+    assert_eq!(
+        fs::read(&junit_path).expect("new xml"),
+        report.to_junit_bytes().expect("render junit")
+    );
+    let names: Vec<String> = fs::read_dir(directory.path())
+        .expect("read tempdir")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "old files replaced without temp/backup leftovers"
+    );
+    assert!(names.contains(&"report.json".to_string()));
+    assert!(names.contains(&"report.xml".to_string()));
+
+    assert_eq!(history.entries().len(), 1);
+    let latest = history.latest().expect("latest history");
+    assert_eq!(latest.run_id, "run-commit-ok");
+    assert_eq!(latest.status, RunStatus::Passed);
+    assert_eq!(latest.exit_code, 0);
+    assert_eq!(latest.summary, report.summary);
+    let value = serde_json::to_value(latest).expect("history JSON");
+    let keys: Vec<&str> = value
+        .as_object()
+        .expect("history object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        {
+            let mut sorted = keys.clone();
+            sorted.sort_unstable();
+            sorted
+        },
+        vec![
+            "exitCode",
+            "finishedAt",
+            "runId",
+            "startedAt",
+            "status",
+            "summary"
+        ]
+    );
+    let text = value.to_string();
+    for forbidden in [
+        "cases",
+        "responsePreview",
+        "observedRequests",
+        "warnings",
+        "secret",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "history must not retain {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn commit_write_failure_dominates_the_run_and_records_an_error_summary() {
+    let scenario = scenario("REPORT-01");
+    let (plan, mut result, _transport) = execute_fixture(&scenario);
+    let original_summary = result.summary.clone();
+    let original_case_status = result.cases[0].status.clone();
+    let directory = tempfile::tempdir().expect("tempdir");
+    let missing_parent = directory.path().join("not-created");
+    let bad_path = missing_parent.join("report.json");
+    let mut history = RecentRunHistory::new();
+    let error = commit_run_report(
+        &plan,
+        &mut result,
+        "run-commit-fail",
+        START_MS,
+        &[(ReportFormat::Json, bad_path.as_path())],
+        Some(&mut history),
+    )
+    .expect_err("unwritable destination must fail the commit");
+    assert_eq!(error.code(), REPORT_WRITE_FAILED);
+    assert_eq!(result.status, RunStatus::Error);
+    assert_eq!(result.exit_code, 4);
+    assert_eq!(result.termination.reason, "report_write_failed");
+    assert_eq!(result.summary, original_summary);
+    assert_eq!(result.cases[0].status, original_case_status);
+    assert!(!bad_path.exists());
+    assert!(!missing_parent.exists());
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("read tempdir")
+            .count(),
+        0
+    );
+    let latest = history.latest().expect("failed commit is still recorded");
+    assert_eq!(latest.run_id, "run-commit-fail");
+    assert_eq!(latest.status, RunStatus::Error);
+    assert_eq!(latest.exit_code, 4);
+    assert_eq!(latest.summary.total, original_summary.total);
+}
+
+#[test]
+fn commit_without_targets_is_volatile_history_only_and_retains_run_status() {
+    let scenario = scenario("REPORT-01");
+    let (plan, mut result, _transport) = execute_fixture(&scenario);
+    let mut history = RecentRunHistory::new();
+    let report = commit_run_report(
+        &plan,
+        &mut result,
+        "run-memory-only",
+        START_MS,
+        &[],
+        Some(&mut history),
+    )
+    .expect("no targets is a valid in-memory commit");
+    assert_eq!(report.status, RunStatus::Passed);
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(
+        history.latest().expect("recorded").run_id,
+        "run-memory-only"
+    );
+}
+
+#[test]
+fn recent_history_is_hard_bounded_at_fifty_and_keeps_newest_first() {
+    let scenario = scenario("REPORT-01");
+    let (plan, result, _transport) = execute_fixture(&scenario);
+    let mut history = RecentRunHistory::new();
+    for index in 0..55 {
+        let report =
+            RunReport::from_result(&plan, &result, &format!("run-{index:02}"), START_MS + index);
+        history.record(&report);
+    }
+    assert_eq!(history.entries().len(), MAX_RECENT_RUNS);
+    assert_eq!(history.entries().len(), 50);
+    assert_eq!(history.latest().expect("newest").run_id, "run-54");
+    assert_eq!(history.entries()[49].run_id, "run-05");
+    assert_eq!(history.entries()[1].run_id, "run-53");
+}
+
+#[test]
+fn multi_target_switch_rolls_back_an_existing_file_when_a_later_target_fails() {
+    let scenario = scenario("REPORT-01");
+    let (plan, result, _transport) = execute_fixture(&scenario);
+    let report = RunReport::from_result(&plan, &result, "run-rollback", START_MS);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let existing_json = directory.path().join("report.json");
+    fs::write(&existing_json, b"original json").expect("seed original");
+    let blocked_xml = directory.path().join("report.xml");
+    fs::create_dir(&blocked_xml).expect("directory destination blocks replacement");
+
+    let error = write_report_files(
+        &report,
+        &[
+            (ReportFormat::Json, existing_json.as_path()),
+            (ReportFormat::Junit, blocked_xml.as_path()),
+        ],
+    )
+    .expect_err("directory destination must fail");
+    assert_eq!(error.code(), REPORT_WRITE_FAILED);
+    assert_eq!(
+        fs::read(&existing_json).expect("original restored"),
+        b"original json"
+    );
+    assert!(blocked_xml.is_dir(), "the blocking directory is untouched");
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("read tempdir")
+            .count(),
+        2,
+        "no staged temporary or backup may remain after rollback"
+    );
+}
+
+#[test]
+fn duplicate_report_destination_is_rejected_before_writing() {
+    let scenario = scenario("REPORT-01");
+    let (plan, result, _transport) = execute_fixture(&scenario);
+    let report = RunReport::from_result(&plan, &result, "run-duplicate", START_MS);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("same.out");
+    let error = write_report_files(
+        &report,
+        &[
+            (ReportFormat::Json, path.as_path()),
+            (ReportFormat::Junit, path.as_path()),
+        ],
+    )
+    .expect_err("same path cannot be two report targets");
+    assert_eq!(error.code(), REPORT_WRITE_FAILED);
+    assert!(error.message().contains("more than once"));
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("read tempdir")
+            .count(),
+        0
+    );
 }

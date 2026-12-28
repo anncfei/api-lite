@@ -7,9 +7,10 @@
 //! replaced; a failed write is reported and never leaves a truncated JSON/XML
 //! file or a temporary file behind.
 
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{SecondsFormat, TimeZone, Utc};
 use serde::Serialize;
@@ -360,15 +361,131 @@ fn is_xml_char(ch: char) -> bool {
         || matches!(ch, '\u{10000}'..='\u{10FFFF}')
 }
 
-/// Render every requested report, then atomically replace each destination in
-/// order. Rendering or size failure aborts before any path is touched. A
-/// per-file I/O failure leaves earlier complete files intact, cleans its own
-/// temporary file and reports `report_write_failed`; callers must then mark
-/// the run with `RunResult::mark_report_write_failed`.
+/// Bounded, in-memory projection of a completed run. It is intentionally only
+/// a list of run metadata and counts: cases, observed requests, response
+/// previews, warning text, errors and secrets are not retained here.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentRunSummary {
+    pub run_id: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub status: RunStatus,
+    pub exit_code: u8,
+    pub summary: RunSummary,
+}
+
+impl RecentRunSummary {
+    fn from_report(report: &RunReport) -> Self {
+        Self {
+            run_id: report.run_id.clone(),
+            started_at: report.started_at.clone(),
+            finished_at: report.finished_at.clone(),
+            status: report.status.clone(),
+            exit_code: report.exit_code,
+            summary: report.summary.clone(),
+        }
+    }
+}
+
+/// Maximum number of recent-run summaries kept by `RecentRunHistory`.
+pub const MAX_RECENT_RUNS: usize = 50;
+
+/// Volatile most-recent-first history for the current process. It is not a
+/// project database and never survives an application restart.
+#[derive(Debug)]
+pub struct RecentRunHistory {
+    entries: VecDeque<RecentRunSummary>,
+}
+
+impl Default for RecentRunHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RecentRunHistory {
+    pub fn new() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(MAX_RECENT_RUNS),
+        }
+    }
+
+    pub fn entries(&self) -> &VecDeque<RecentRunSummary> {
+        &self.entries
+    }
+
+    pub fn latest(&self) -> Option<&RecentRunSummary> {
+        self.entries.front()
+    }
+
+    /// Insert at the front, evicting the oldest entry beyond the hard bound.
+    pub fn record(&mut self, report: &RunReport) {
+        self.entries
+            .push_front(RecentRunSummary::from_report(report));
+        self.entries.truncate(MAX_RECENT_RUNS);
+    }
+}
+
+/// Commit a run at the report boundary: render and write requested targets,
+/// then record the resulting status in optional volatile history.
+///
+/// On write failure `result` is marked as `Error`/exit 4/`report_write_failed`
+/// (its original cases and summary remain observable), the error summary is
+/// recorded in history if provided, and `Err` is returned. There is no
+/// success-looking return value in that case. With no targets, no file is
+/// written and the run remains recordable as passed/failed/cancelled.
+pub fn commit_run_report(
+    plan: &RunPlan,
+    result: &mut RunResult,
+    run_id: &str,
+    started_at_ms: u64,
+    targets: &[(ReportFormat, &Path)],
+    history: Option<&mut RecentRunHistory>,
+) -> Result<RunReport, ReportError> {
+    let report = RunReport::from_result(plan, result, run_id, started_at_ms);
+    match write_report_files(&report, targets) {
+        Ok(()) => {
+            if let Some(history) = history {
+                history.record(&report);
+            }
+            Ok(report)
+        }
+        Err(error) => {
+            result.mark_report_write_failed(Some(&error.message));
+            let failed_report = RunReport::from_result(plan, result, run_id, started_at_ms);
+            if let Some(history) = history {
+                history.record(&failed_report);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Render every requested report, stage each output in its destination
+/// directory, then switch all destinations as one best-effort transaction.
+/// Rendering, size, validation or staging failure touches no destination.
+/// During the switch, existing destinations are moved to sibling backups;
+/// if any rename fails, new files are removed, originals restored and
+/// temporary files cleaned. Callers must treat an error as
+/// `report_write_failed` and never as a committed report.
 pub fn write_report_files(
     report: &RunReport,
     targets: &[(ReportFormat, &Path)],
 ) -> Result<(), ReportError> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let mut seen: HashSet<PathBuf> = HashSet::with_capacity(targets.len());
+    for (_, path) in targets {
+        let key = destination_key(path).map_err(|error| target_error(path, &error))?;
+        if !seen.insert(key) {
+            return Err(ReportError::new(format!(
+                "report destination {} is requested more than once",
+                path.display()
+            )));
+        }
+    }
     let mut rendered: Vec<Vec<u8>> = Vec::with_capacity(targets.len());
     for (format, _) in targets {
         let bytes = match format {
@@ -377,18 +494,108 @@ pub fn write_report_files(
         };
         rendered.push(bytes);
     }
+
+    // Stage every byte before moving any existing destination.
+    let mut staged: Vec<PathBuf> = Vec::with_capacity(targets.len());
     for ((_, path), bytes) in targets.iter().zip(rendered.iter()) {
-        write_atomic(path, bytes).map_err(|error| {
-            ReportError::new(format!(
-                "failed to write report to {}: {error}",
-                path.display()
-            ))
-        })?;
+        match stage_file(path, bytes) {
+            Ok(temp) => staged.push(temp),
+            Err(error) => {
+                for temp in &staged {
+                    let _ = fs::remove_file(temp);
+                }
+                return Err(target_error(path, &error));
+            }
+        }
+    }
+
+    // Keep originals recoverable until every new file is installed.
+    let mut backups: Vec<Option<PathBuf>> = vec![None; targets.len()];
+    let mut installed: Vec<bool> = vec![false; targets.len()];
+    let mut failure: Option<(usize, io::Error)> = None;
+
+    for (index, (_, path)) in targets.iter().enumerate() {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_dir() {
+                    failure = Some((
+                        index,
+                        io::Error::new(
+                            io::ErrorKind::IsADirectory,
+                            "report destination is a directory",
+                        ),
+                    ));
+                    break;
+                }
+                let backup = match sibling_path(path, "bak") {
+                    Ok(backup) => backup,
+                    Err(error) => {
+                        failure = Some((index, error));
+                        break;
+                    }
+                };
+                if let Err(error) = fs::rename(path, &backup) {
+                    failure = Some((index, error));
+                    break;
+                }
+                backups[index] = Some(backup);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                failure = Some((index, error));
+                break;
+            }
+        }
+    }
+
+    if failure.is_none() {
+        for (index, (_, path)) in targets.iter().enumerate() {
+            match fs::rename(&staged[index], path) {
+                Ok(()) => installed[index] = true,
+                Err(error) => {
+                    failure = Some((index, error));
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some((failed_index, error)) = failure {
+        for index in 0..targets.len() {
+            if installed[index] {
+                let _ = fs::remove_file(targets[index].1);
+            }
+        }
+        for (index, (_, path)) in targets.iter().enumerate() {
+            if let Some(backup) = backups[index].take() {
+                // An installed target was just removed; a target without an
+                // installed file was never replaced. Either way the backup can
+                // be restored at its original name.
+                let _ = fs::rename(&backup, path);
+            }
+        }
+        for temp in &staged {
+            let _ = fs::remove_file(temp);
+        }
+        return Err(target_error(targets[failed_index].1, &error));
+    }
+
+    // Commit succeeded. Backup removal is best effort and never changes the
+    // committed outcome or the report's status.
+    for backup in backups.into_iter().flatten() {
+        let _ = fs::remove_file(backup);
     }
     Ok(())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn target_error(path: &Path, error: &io::Error) -> ReportError {
+    ReportError::new(format!(
+        "failed to write report to {}: {error}",
+        path.display()
+    ))
+}
+
+fn destination_key(path: &Path) -> io::Result<PathBuf> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -399,13 +606,30 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             "report destination has no file name",
         )
     })?;
-    let temp_name = format!(
-        ".{}.{}.tmp",
+    let parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    Ok(parent.join(file_name))
+}
+
+fn sibling_path(path: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "report destination has no file name",
+        )
+    })?;
+    Ok(parent.join(format!(
+        ".{}.{}.{suffix}",
         file_name.to_string_lossy(),
         Uuid::new_v4().simple()
-    );
-    let temp_path = parent.join(temp_name);
+    )))
+}
 
+fn stage_file(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let temp_path = sibling_path(path, "tmp")?;
     let result = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -413,15 +637,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .open(&temp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        drop(file);
-        fs::rename(&temp_path, path)?;
         Ok(())
     })();
-
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+    match result {
+        Ok(()) => Ok(temp_path),
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            Err(error)
+        }
     }
-    result
 }
 
 #[cfg(test)]
