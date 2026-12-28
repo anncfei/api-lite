@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::models::ScriptOutcome;
+use crate::runner_progress::{RunProgress, RunProgressEventKind};
 
 /// Hard execution bounds from ADR-0005. They are not configurable by callers.
 pub const MAX_PLAN_CASES: usize = 10_000;
@@ -2158,7 +2159,39 @@ pub fn execute_plan(
     clock: &dyn RunnerClock,
     cancel: &CancellationToken,
 ) -> Result<RunResult, ConfigError> {
+    execute_plan_inner(plan, workspace, transport, clock, cancel, None)
+}
+
+/// Execute a plan while publishing sanitized lifecycle events to a bounded
+/// progress buffer. The buffer is observation only: the kernel never blocks
+/// on or calls a consumer, and a slow consumer causes only oldest-event loss.
+pub fn execute_plan_with_progress(
+    plan: &RunPlan,
+    workspace: &WorkspaceSnapshot,
+    transport: &dyn RunnerTransport,
+    clock: &dyn RunnerClock,
+    cancel: &CancellationToken,
+    progress: &RunProgress,
+) -> Result<RunResult, ConfigError> {
+    execute_plan_inner(plan, workspace, transport, clock, cancel, Some(progress))
+}
+
+fn execute_plan_inner(
+    plan: &RunPlan,
+    workspace: &WorkspaceSnapshot,
+    transport: &dyn RunnerTransport,
+    clock: &dyn RunnerClock,
+    cancel: &CancellationToken,
+    progress: Option<&RunProgress>,
+) -> Result<RunResult, ConfigError> {
     let resolved = validate_plan(plan, workspace)?;
+    if let Some(progress) = progress {
+        let planned_cases = resolved
+            .requests
+            .len()
+            .saturating_mul(plan.iterations as usize);
+        progress.begin_run(u32::try_from(planned_cases).unwrap_or(u32::MAX));
+    }
     let started_ms = clock.now_ms();
     let deadline_ms = started_ms.saturating_add(plan.run_timeout_ms);
     let run_cancel = cancel.child_token();
@@ -2233,6 +2266,14 @@ pub fn execute_plan(
         executed_cases += 1;
 
         let case_started = clock.now_ms();
+        if let Some(progress) = progress {
+            progress.push(RunProgressEventKind::CaseStarted {
+                case_id: case_id.clone(),
+                request_id: request.id.clone(),
+                iteration,
+                occurrence,
+            });
+        }
         let base_scope = scopes.clone();
         let mut attempt: u32 = 0;
         let mut attempt_flow: Option<NextRequest>;
@@ -2261,6 +2302,16 @@ pub fn execute_plan(
                 && !run_cancel.is_cancelled()
                 && clock.now_ms() < deadline_ms
             {
+                if let Some(progress) = progress {
+                    progress.push(RunProgressEventKind::RetryScheduled {
+                        case_id: case_id.clone(),
+                        request_id: request.id.clone(),
+                        iteration,
+                        occurrence,
+                        failed_attempt: attempt,
+                        next_attempt: attempt + 1,
+                    });
+                }
                 continue;
             }
             break outcome;
@@ -2400,6 +2451,9 @@ pub fn execute_plan(
             error,
             secret_taint: tainted,
         });
+        if let Some(progress) = progress {
+            emit_case_finished(progress, cases.last().expect("just pushed case"));
+        }
 
         if status == CaseStatus::Error && reason.as_deref() == Some("run_time_limit") {
             termination_reason = "time_limit";
@@ -2443,6 +2497,9 @@ pub fn execute_plan(
                     fill_iteration,
                     fill_reason,
                 );
+                if let Some(progress) = progress {
+                    emit_case_finished(progress, &materialized);
+                }
                 cases.push(materialized);
             }
         }
@@ -2455,6 +2512,9 @@ pub fn execute_plan(
                     future_iteration,
                     fill_reason,
                 );
+                if let Some(progress) = progress {
+                    emit_case_finished(progress, &materialized);
+                }
                 cases.push(materialized);
             }
         }
@@ -2527,7 +2587,7 @@ pub fn execute_plan(
     for warning in &mut warnings {
         warning.message = scrub_free_text(&warning.message, &seen_secret_values, false);
     }
-    Ok(RunResult {
+    let result = RunResult {
         duration_ms,
         status,
         exit_code,
@@ -2539,7 +2599,59 @@ pub fn execute_plan(
         cases,
         warnings,
         observed_requests: observed,
-    })
+    };
+    if let Some(progress) = progress {
+        progress.push(RunProgressEventKind::RunFinished {
+            status: result.status.clone(),
+            exit_code: result.exit_code,
+            termination_reason: result.termination.reason.clone(),
+            summary: result.summary.clone(),
+        });
+    }
+    Ok(result)
+}
+
+/// Only a fixed, closed set of reason codes is exposed through progress
+/// events. Anything else (including transport error codes supplied by a
+/// caller) is grouped under `error`, so this channel cannot become a path for
+/// arbitrary diagnostics or secret text to leave the kernel.
+fn emit_case_finished(progress: &RunProgress, case: &CaseResult) {
+    let reason = progress_reason(&case.status, case.reason.as_deref());
+    progress.push(RunProgressEventKind::CaseFinished {
+        case_id: case.case_id.clone(),
+        request_id: case.request_id.clone(),
+        iteration: case.iteration,
+        occurrence: case.occurrence,
+        status: case.status.clone(),
+        reason: reason.map(str::to_string),
+        attempts: case.attempts,
+    });
+}
+
+fn progress_reason(status: &CaseStatus, reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+        Some("assertion_failed") => Some("assertion_failed"),
+        Some("cancelled") => Some("cancelled"),
+        Some("run_time_limit") => Some("run_time_limit"),
+        Some("run_cancelled") => Some("run_cancelled"),
+        Some("bail") => Some("bail"),
+        Some("case_limit") => Some("case_limit"),
+        Some("persistence_failed") => Some("persistence_failed"),
+        Some("invalid_request") => Some("invalid_request"),
+        Some("script_error") => Some("script_error"),
+        Some("script_timeout") => Some("script_timeout"),
+        Some("next_request_not_found") => Some("next_request_not_found"),
+        Some("next_request_ambiguous") => Some("next_request_ambiguous"),
+        None if *status == CaseStatus::Passed => None,
+        Some("error") | None => match status {
+            CaseStatus::Passed => None,
+            CaseStatus::Error => Some("error"),
+            CaseStatus::Failed => Some("assertion_failed"),
+            CaseStatus::Cancelled => Some("cancelled"),
+            CaseStatus::Skipped => Some("skipped"),
+        },
+        Some(_) => Some("error"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

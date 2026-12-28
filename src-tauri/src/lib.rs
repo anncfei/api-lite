@@ -10,6 +10,7 @@ mod privacy;
 mod redact;
 pub mod report;
 pub mod runner;
+pub mod runner_progress;
 mod scripts;
 mod state;
 mod ws;

@@ -3,6 +3,25 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 内核切片 F（有界进度、报告提交与最近运行摘要）
+
+日期：2026-12-28（Asia/Shanghai）
+
+状态：**未发布，仅库内内核/报告 API 与测试**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未接入 Tauri 命令、CLI 或 GUI Runner，未实现 `reportCommitted` 适配器字段、`persistScriptWrites` 持久化或前端改动。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | 新增 `src-tauri/src/runner_progress.rs`（`lib.rs` 导出 `pub mod runner_progress`）：`RunProgress` 默认保留 256 条、容量夹取到 1–1024，`RunProgressEventKind` 为 `runStarted`/`caseStarted`/`retryScheduled`/`caseFinished`/`runFinished`，事件不含请求/响应、预览、脚本、警告或原始错误；`snapshot`/`drain`/`latest` 提供单调序列号与丢弃计数，新运行重置环。`runner.rs` 新增 `execute_plan_with_progress` 并由内核在开始、重试、终态与结束处发出安全事件；原 `execute_plan` 签名和行为保持。`report.rs` 新增 `RecentRunSummary`、`RecentRunHistory`（进程内、最新在前、硬上限 50、只含运行元数据/计数，不持久化）；`write_report_files` 先校验并暂存全部目标，再备份切换，中途失败时删除新文件、恢复原文件并清理临时文件；`commit_run_report` 仅在写出成功后返回 `Ok(RunReport)`，失败时标记 `status=error`/退出码 4/`report_write_failed`、保留原 cases/summary、记录失败摘要并返回错误 |
+| 单测 | `runner_progress.rs` 3 项：`capacity_is_clamped_and_ring_drops_oldest_events`、`drain_preserves_gap_counter_and_begin_resets_for_next_run`、`serialized_events_use_a_tagged_camel_case_shape`；Rust 库单测合计 127 |
+| 集成测试 | `src-tauri/tests/runner_report_contract.rs` 共 14 项全部通过；在原有 4 项报告测试外新增 10 项：`progress_events_follow_real_retry_bail_and_skip_lifecycle`（真实 FLOW-04 生命周期、4 个计划用例、重试 1→2、失败/跳过/终态摘要与安全字段）、`a_slow_consumer_only_loses_oldest_events_and_never_blocks_execution`、`pre_cancelled_run_emits_skipped_cases_without_calling_transport`、`a_rejected_configuration_does_not_emit_or_reset_progress`、`commit_success_writes_targets_replaces_old_files_and_records_safe_history`、`commit_write_failure_dominates_the_run_and_records_an_error_summary`、`commit_without_targets_is_volatile_history_only_and_retains_run_status`、`recent_history_is_hard_bounded_at_fifty_and_keeps_newest_first`、`multi_target_switch_rolls_back_an_existing_file_when_a_later_target_fails`、`duplicate_report_destination_is_rejected_before_writing` |
+| 夹具覆盖 | 仍为既有 18 个场景（10 个行为、4 个配置拒绝、4 个报告）；本轮在既有报告契约测试内增加进度/提交断言，不新增或重命名 golden fixture。future checks 中依赖 Tauri/GUI 消费者或 `reportCommitted` 的检查不计为通过 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web 125/125（17 个文件）；Rust 127 个库单测 + 15 个既有内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 = 168（另 main 0、doc 0）；Vite 生产构建成功。Web 125 + Rust 168 + E2E 16 共 **309** 项通过（基线 Rust 155、总计 296，本轮新增 3 单测 + 10 集成 = 13） |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；严格 clippy `-D warnings` 在 `scripts/with-msvc.ps1` 环境运行通过（需向其传一条完整命令字符串，避免外层 PowerShell 吞掉 `--`）；`git diff --check` 通过 |
+| E2E 回归 | 启动已安装的 v0.2.10（`D:\softs\ApiLite\apilite.exe`）并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路），随后停止进程。该结果只证明旧桌面功能未回归，**不证明本轮内核 API 已接入应用或随安装包发布** |
+| 未交付/注意事项 | 仅库内 API：无 Tauri 命令、GUI Runner、CLI 进度/提交接入；无跨进程最近历史、`reportCommitted` 适配器字段或 `persistScriptWrites` 持久化；没有发布包、tag、版本号或 schema 变更。进度环丢弃最旧事件属于明确的降级语义，不承诺逐事件无损；`drain` 不重置丢弃计数；提交失败时不得呈现成功退出或把旧报告当成本次产物；多目标切换是尽力回滚（同一卷 rename/备份），不承诺崩溃一致性文件系统事务 |
+
+本切片是 v0.3.0 的第六个内核实现增量，不是完整 ADR-0005 验收，不创建 tag、不构建或上传安装包。编排与发布观察：2026-12-28 官方市场仍为 Postman CLI 1.104.0、Bruno 4.4.0、Hoppscotch 0.31.4、Apifox 2.8.55-alpha.1，无新变化，不改变已批切片顺序。
+
 ## 未发布切片：v0.3.0 内核切片 E（CLI `run` 最小闭环）
 
 日期：2026-12-25（Asia/Shanghai）
