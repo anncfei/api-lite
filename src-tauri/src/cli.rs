@@ -857,6 +857,15 @@ impl RunnerTransport for ReqwestTransport {
     }
 }
 
+/// Build the same bounded, no-proxy, no-redirect transport used by the CLI for
+/// the Tauri runner adapter. The runtime and client are created on the runner
+/// worker thread by calling this factory inside that thread.
+pub(crate) fn new_runner_transport() -> Result<Box<dyn RunnerTransport>, String> {
+    ReqwestTransport::new()
+        .map(|transport| Box::new(transport) as Box<dyn RunnerTransport>)
+        .map_err(|error| error.message)
+}
+
 fn spawn_signal_listener(cancel: CancellationToken) -> io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("apilite-cli-signal".to_string())

@@ -11,6 +11,7 @@ mod redact;
 pub mod report;
 pub mod runner;
 pub mod runner_progress;
+pub mod runner_service;
 mod scripts;
 mod state;
 mod ws;
@@ -65,6 +66,7 @@ pub fn run() {
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
                     state.http.cancel_all();
                     state.ws.cancel_all();
+                    state.runner.cancel_all();
                     state.db.checkpoint();
                 }
             }
@@ -110,6 +112,9 @@ pub fn run() {
             commands::app_restart,
             commands::app_quit,
             commands::window_focus,
+            commands::runner_start,
+            commands::runner_poll,
+            commands::runner_cancel,
         ]);
 
     let app = builder
@@ -121,6 +126,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.http.cancel_all();
                 state.ws.cancel_all();
+                state.runner.cancel_all();
                 state.db.checkpoint();
             }
         }

@@ -2152,6 +2152,10 @@ fn sanitize_free_text(
 /// Execute one already-parsed plan against a snapshot. Validation is complete
 /// before any transport call or script evaluation. The returned value is an
 /// in-memory result model only; no report is written by this function.
+pub fn validate_run_plan(plan: &RunPlan, workspace: &WorkspaceSnapshot) -> Result<(), ConfigError> {
+    validate_plan(plan, workspace).map(|_| ())
+}
+
 pub fn execute_plan(
     plan: &RunPlan,
     workspace: &WorkspaceSnapshot,
