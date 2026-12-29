@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import { Command } from "cmdk";
-import { Clock3, FolderPlus, Import, Moon, Plus, Search, Settings, SlidersHorizontal, Sun } from "lucide-react";
+import { Clock3, FolderPlus, Import, Moon, PlayCircle, Plus, Search, Settings, SlidersHorizontal, Sun } from "lucide-react";
 import { useAppStore } from "../store";
 import { historySearchText, historyTitle } from "../lib/historyDisplay";
 import { Modal } from "./Modal";
@@ -17,6 +17,7 @@ export function CommandPalette() {
   const setImportOpen = useAppStore((state) => state.setImportOpen);
   const setEnvOpen = useAppStore((state) => state.setEnvOpen);
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
+  const setRunnerOpen = useAppStore((state) => state.setRunnerOpen);
   const updateSettings = useAppStore((state) => state.updateSettings);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -47,6 +48,7 @@ export function CommandPalette() {
             <Item onSelect={() => run(() => newRequest())} icon={<Plus size={13} />} label="新建请求" hint="Ctrl T" />
             <Item onSelect={() => run(() => setImportOpen(true))} icon={<Import size={13} />} label="导入 cURL / HAR / Postman" />
             <Item onSelect={() => run(() => setEnvOpen(true))} icon={<SlidersHorizontal size={13} />} label="管理环境变量" />
+            <Item onSelect={() => run(() => setRunnerOpen(true))} icon={<PlayCircle size={13} />} label="打开 Runner（批量运行）" />
             <Item onSelect={() => run(() => setSettingsOpen(true))} icon={<Settings size={13} />} label="打开设置" />
             <Item
               onSelect={() => run(() => void updateSettings("theme", settings.theme === "light" ? "dark" : "light"))}

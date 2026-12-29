@@ -3,6 +3,24 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 前端 IPC 与按需加载 Runner UI（切片 H）
+
+日期：2026-12-30（Asia/Shanghai）
+
+状态：**未发布，仅前端源码、单元/组件测试与本地门禁**。版本号仍为 0.2.10；未改后端、数据库 schema、依赖清单、更新/签名配置或发布物；未构建或发布安装包，未做真实 WebView 调用 Runner 命令的动态验收，未接入报告写出、`reportCommitted`、`persistScriptWrites` 持久化或跨进程历史。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码 | `src/types.ts` 增加 Runner `WorkspaceSnapshot`、`RunPlan`、进度快照/事件、结果/失败类型；`src/lib/ipc.ts` 接入 `runnerStart(plan, workspace)`、`runnerPoll(runId)`、`runnerCancel(runId)`；新增 `src/lib/runnerWorkspace.ts` 投影集合/环境/全局变量、已启用请求头与保存的请求，剥离编辑器元数据；新增 `src/components/RunnerDialog.tsx`，由 `App.tsx` 使用 `React.lazy`/`Suspense` 按需加载；`src/store.ts` 增加 `runnerOpen/setRunnerOpen`，`CommandPalette` 增加运行入口。对话框支持集合/环境/请求选择、迭代、失败策略、最大尝试、重试间隔、运行超时、捕获策略；固定并发 1、预览 2048 字节、不持久化脚本写入。开始/取消/轮询按 `runId` 对账，运行中锁定配置与关闭，展示进度丢弃计数、取消中、失败、终态汇总/警告、失败断言和脱敏预览；结果只保存在当前弹窗内存 |
+| 单测/组件测试 | 新增 `src/lib/__tests__/runnerWorkspace.test.ts` 2 项：投影集合/请求/环境/全局变量与已启用项、剥离编辑器元数据、保留认证/body/脚本字段、过滤非本集合请求；缺失可选值与空集合/空环境归一化。新增 `src/components/__tests__/RunnerDialog.test.tsx` 5 项：默认选择/开始参数/进度与终态展示/运行中禁关；取消与迭代/重试/超时/捕获参数/取消中锁定/终态 cancelled；`runner_panic` 失败展示且无结果；启动失败可重试；无请求集合禁用开始。`CommandPalette.test.tsx` 增加“打开 Runner（批量运行）”用例并设置 `runnerOpen` 断言，测试用例现共 6 项 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web **133/133**（19 个测试文件，较基线 +8）；Rust 127 个库单测 + 15 个内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 + 4 个 Runner 服务契约 = **172**；Vite 生产构建成功。Web 133 + Rust 172 + E2E 16 共 **321** 项通过 |
+| 按需加载 | 真实 Vite 产物包含独立 `dist/assets/RunnerDialog-k_YadCUR.js`（19.92 kB，gzip 6.12 kB）；主入口 `index-BPoBT7AB.js` gzip 373.86 kB，相比切片 G 基线仅增约 1.2 kB，证明 Runner 弹窗未并入主入口 chunk。此构建产物只作分包证据，不是安装包 |
+| 静态门禁 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 经 `scripts/with-msvc.ps1` 完整命令字符串运行通过；`git diff --check` 通过（提交前检查） |
+| E2E 回归 | 启动已安装的 v0.2.10（`D:\softs\ApiLite\apilite.exe`）并开放 CDP 9222 后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路），随后停止进程。该结果只证明旧桌面功能未回归，**不证明 Runner UI 或新命令已随安装包交付/可动态调用** |
+| 未交付/注意事项 | 未做真实 WebView 集成验收；取消回执、轮询过期响应、错误重试、终态/panic 渲染由 mock IPC 组件测试覆盖，不代替真实 Tauri 调用；轮询失败会保留上次进度并每 1 秒重试，直到取得终态或关闭；前端不持久化结果、不支持报告文件或历史；文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 仍由内核拒绝；未改版本号、依赖、schema、打包/签名/更新配置，未打 tag、未构建或发布安装包 |
+
+2026-12-30 官方源核验：npm `postman-cli` 仍为 `1.104.0`（2026-12-22T12:35:19Z）、`@usebruno/cli` `4.4.0`、`@hoppscotch/cli` `0.31.4`；Apifox 官方 changelog 实取最新 `2.8.61-alpha.1`（2026-12-22），另有 2.8.59 对并发合并/进度轮询/系统代理等修复，无 12-29 后新版本，不影响已批准切片 H。
+
 ## 未发布切片：v0.3.0 Runner Tauri 适配器（切片 G 后端）
 
 日期：2026-12-29（Asia/Shanghai）

@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Toaster, toast } from "sonner";
-import { Wifi, Command } from "lucide-react";
+import { Wifi, Command, PlayCircle } from "lucide-react";
 import { useAppStore } from "./store";
 import { Sidebar } from "./components/Sidebar";
 import { TabBar } from "./components/TabBar";
@@ -16,6 +16,8 @@ import { LegacyHistoryDialog } from "./components/LegacyHistoryDialog";
 import { getDialogDepth } from "./lib/dialogStack";
 import { handleAppShortcut } from "./lib/shortcuts";
 
+const RunnerDialog = lazy(() => import("./components/RunnerDialog").then((module) => ({ default: module.RunnerDialog })));
+
 export default function App() {
   const bootstrapped = useAppStore((state) => state.bootstrapped);
   const bootError = useAppStore((state) => state.bootError);
@@ -25,6 +27,8 @@ export default function App() {
   const setCommandOpen = useAppStore((state) => state.setCommandOpen);
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
   const setWsOpen = useAppStore((state) => state.setWsOpen);
+  const runnerOpen = useAppStore((state) => state.runnerOpen);
+  const setRunnerOpen = useAppStore((state) => state.setRunnerOpen);
   const saveActive = useAppStore((state) => state.saveActive);
   const sendActive = useAppStore((state) => state.sendActive);
   const newRequest = useAppStore((state) => state.newRequest);
@@ -152,6 +156,9 @@ export default function App() {
           <span className="text-[var(--border-strong)]">|</span>
           <span>{tabs.length} 个标签</span>
           <div className="ml-auto flex items-center gap-2">
+            <button className="flex items-center gap-1 hover:text-[var(--text-soft)]" onClick={() => setRunnerOpen(true)}>
+              <PlayCircle size={10} /> Runner
+            </button>
             <button className="flex items-center gap-1 hover:text-[var(--text-soft)]" onClick={() => setWsOpen(true)}>
               <Wifi size={10} /> WebSocket
             </button>
@@ -170,6 +177,11 @@ export default function App() {
       <EnvironmentDialog />
       <CodeDialog />
       <WsPanel />
+      {runnerOpen ? (
+        <Suspense fallback={null}>
+          <RunnerDialog />
+        </Suspense>
+      ) : null}
       <CommandPalette />
       <LegacyHistoryDialog />
       {conflict ? (

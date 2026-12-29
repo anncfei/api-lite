@@ -165,6 +165,7 @@ interface AppStore {
   importOpen: boolean;
   codeOpen: boolean;
   wsOpen: boolean;
+  runnerOpen: boolean;
   pendingCloseId: string | null;
   backups: BackupInfo[];
   legacyHistory: LegacyHistoryStatus | null;
@@ -193,6 +194,7 @@ interface AppStore {
   setImportOpen: (open: boolean) => void;
   setCodeOpen: (open: boolean) => void;
   setWsOpen: (open: boolean) => void;
+  setRunnerOpen: (open: boolean) => void;
   clearWsMessages: () => void;
   openRequest: (id: string) => void;
   openHistory: (entry: HistoryEntry) => void;
@@ -332,6 +334,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   importOpen: false,
   codeOpen: false,
   wsOpen: false,
+  runnerOpen: false,
   pendingCloseId: null,
   backups: [],
   legacyHistory: null,
@@ -478,6 +481,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return set({ commandOpen: false, wsOpen: true });
     }
     set({ wsOpen: true });
+  },
+  setRunnerOpen: (runnerOpen) => {
+    if (!runnerOpen) return set({ runnerOpen: false });
+    if (getDialogDepth() > 0) {
+      if (!get().commandOpen) return;
+      return set({ commandOpen: false, runnerOpen: true });
+    }
+    set({ runnerOpen: true });
   },
   clearWsMessages: () => set({ wsMessages: [], wsDropped: 0 }),
 
