@@ -13,6 +13,11 @@ import type {
   LegacyHistoryStatus,
   RequestDoc,
   RestoreBackupResult,
+  RunnerCancelled,
+  RunnerRunPlan,
+  RunnerSnapshot,
+  RunnerStarted,
+  RunnerWorkspace,
   ScriptOutcome,
   SendArgs,
   SettingsMap,
@@ -95,6 +100,10 @@ export const backend = {
   cancelHttp: (id: string) => invoke<void>("http_cancel", { id }),
   removeTemp: (id: string) => invoke<void>("temp_delete", { id }),
   clearTemp: () => invoke<number>("temp_clear"),
+  runnerStart: (plan: RunnerRunPlan, workspace: RunnerWorkspace) =>
+    invoke<RunnerStarted>("runner_start", { plan, workspace }),
+  runnerPoll: (runId: string) => invoke<RunnerSnapshot>("runner_poll", { runId }),
+  runnerCancel: (runId: string) => invoke<RunnerCancelled>("runner_cancel", { runId }),
   runScript: (args: {
     mode: string;
     code: string;

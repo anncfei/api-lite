@@ -50,6 +50,7 @@ beforeEach(async () => {
     importOpen: false,
     codeOpen: false,
     wsOpen: false,
+    runnerOpen: false,
     requests: [],
     history: [],
     tabs: [],
@@ -102,6 +103,7 @@ describe("CommandPalette", () => {
     ["打开设置", "settingsOpen"],
     ["管理环境变量", "envOpen"],
     ["导入 cURL / HAR / Postman", "importOpen"],
+    ["打开 Runner（批量运行）", "runnerOpen"],
   ] as const)("opens %s through the real palette selection order", async (label, field) => {
     await openPalette();
     await choose(label);
