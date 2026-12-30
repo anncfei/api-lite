@@ -446,12 +446,14 @@ pub fn commit_run_report(
     let report = RunReport::from_result(plan, result, run_id, started_at_ms);
     match write_report_files(&report, targets) {
         Ok(()) => {
+            result.report_committed = true;
             if let Some(history) = history {
                 history.record(&report);
             }
             Ok(report)
         }
         Err(error) => {
+            result.report_committed = false;
             result.mark_report_write_failed(Some(&error.message));
             let failed_report = RunReport::from_result(plan, result, run_id, started_at_ms);
             if let Some(history) = history {

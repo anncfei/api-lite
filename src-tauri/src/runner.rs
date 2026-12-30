@@ -630,6 +630,10 @@ pub struct RunResult {
     pub cases: Vec<CaseResult>,
     pub warnings: Vec<RunWarning>,
     pub observed_requests: Vec<ObservedRequest>,
+    /// True once the adapter's report boundary completes successfully. A
+    /// report write failure marks the result as Error/exit 4 and leaves this
+    /// false. Results that have not crossed an adapter boundary start false.
+    pub report_committed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2603,6 +2607,7 @@ fn execute_plan_inner(
         cases,
         warnings,
         observed_requests: observed,
+        report_committed: false,
     };
     if let Some(progress) = progress {
         progress.push(RunProgressEventKind::RunFinished {

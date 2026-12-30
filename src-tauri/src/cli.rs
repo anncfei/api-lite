@@ -16,7 +16,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio_util::sync::CancellationToken;
 
 use crate::privacy::scrub_secret_text;
-use crate::report::{write_report_files, ReportFormat, RunReport};
+use crate::report::{commit_run_report, ReportFormat, RunReport};
 use crate::runner::{
     execute_plan, AttemptMeta, CapturePolicy, ConfigError, FailurePolicy, HeaderPair, RunPlan,
     RunResult, RunStatus, RunnerClock, RunnerRequest, RunnerTransport, Selection, SelectionMode,
@@ -650,12 +650,7 @@ pub fn run_with_io(
 
     let mut report_failed = false;
     if parsed.json_path.is_some() || parsed.junit_path.is_some() {
-        let report = RunReport::from_result(
-            &parsed.plan,
-            &result,
-            &RunReport::new_run_id(),
-            started_at_ms,
-        );
+        let run_id = RunReport::new_run_id();
         let mut targets: Vec<(ReportFormat, &std::path::Path)> = Vec::new();
         if let Some(path) = parsed.json_path.as_deref() {
             targets.push((ReportFormat::Json, path));
@@ -663,7 +658,14 @@ pub fn run_with_io(
         if let Some(path) = parsed.junit_path.as_deref() {
             targets.push((ReportFormat::Junit, path));
         }
-        if let Err(error) = write_report_files(&report, &targets) {
+        if let Err(error) = commit_run_report(
+            &parsed.plan,
+            &mut result,
+            &run_id,
+            started_at_ms,
+            &targets,
+            None,
+        ) {
             report_failed = true;
             let message = stderr_line(error.code(), error.message(), &secret_values);
             write_stderr(stderr, &message);
@@ -1087,6 +1089,7 @@ mod tests {
             cases: Vec::new(),
             warnings: Vec::new(),
             observed_requests: Vec::new(),
+            report_committed: false,
         };
         let [summary, outcome] = summary_output_lines(&result, &[secret.to_string()]);
         assert!(!summary.contains(secret) && !outcome.contains(secret));

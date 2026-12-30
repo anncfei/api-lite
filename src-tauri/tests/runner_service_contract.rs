@@ -16,7 +16,9 @@ use apilite_lib::runner::{
     TransportResponse, WorkspaceSnapshot,
 };
 use apilite_lib::runner_progress::RunProgressEventKind;
-use apilite_lib::runner_service::{RunnerPhase, RunnerService, RunnerSnapshot};
+use apilite_lib::runner_service::{
+    RunnerPhase, RunnerReportOptions, RunnerService, RunnerSnapshot,
+};
 use serde_json::json;
 
 fn workspace() -> WorkspaceSnapshot {
@@ -218,5 +220,137 @@ fn worker_panic_is_contained_as_a_stable_failure_not_a_live_run() {
     assert!(
         !failure.message.contains("transport panic"),
         "panic payload must not be copied into the diagnostic"
+    );
+}
+
+#[test]
+fn report_commit_writes_both_targets_and_records_history_once() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let json_path = directory.path().join("report.json");
+    let junit_path = directory.path().join("report.xml");
+    let service = RunnerService::with_transport(|| Ok(Box::new(ImmediateTransport)));
+    let started = service
+        .start_with_reports(
+            plan(),
+            workspace(),
+            RunnerReportOptions {
+                json_path: Some(json_path.to_string_lossy().into_owned()),
+                junit_path: Some(junit_path.to_string_lossy().into_owned()),
+            },
+        )
+        .expect("start with reports");
+
+    let done = wait_terminal(&service, &started.run_id);
+    let result = done.result.expect("terminal result");
+    assert_eq!(result.status, RunStatus::Passed);
+    assert!(result.report_committed);
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json_path).expect("JSON report")).expect("JSON");
+    assert_eq!(json["runId"], started.run_id);
+    assert!(json.get("reportCommitted").is_none());
+    assert!(std::fs::read_to_string(&junit_path)
+        .expect("JUnit report")
+        .starts_with("<?xml"));
+
+    let history = service.history();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].run_id, started.run_id);
+    assert_eq!(history[0].status, RunStatus::Passed);
+    assert_eq!(history[0].exit_code, 0);
+    assert_eq!(history[0].summary.total, 1);
+
+    // Polling is observational and never appends a duplicate summary.
+    let _ = service.poll(&started.run_id).expect("poll");
+    assert_eq!(service.history().len(), 1);
+
+    // A later run with no report targets still crosses the commit boundary;
+    // history keeps both summaries newest-first.
+    let second = service.start(plan(), workspace()).expect("second run");
+    let second_done = wait_terminal(&service, &second.run_id);
+    assert!(second_done.result.expect("second result").report_committed);
+    let history = service.history();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].run_id, second.run_id);
+    assert_eq!(history[1].run_id, started.run_id);
+}
+
+#[test]
+fn report_write_failure_is_terminal_error_exit_four_and_is_recorded() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let impossible = directory
+        .path()
+        .join("missing-parent")
+        .join("nested")
+        .join("report.json");
+    let service = RunnerService::with_transport(|| Ok(Box::new(ImmediateTransport)));
+    let started = service
+        .start_with_reports(
+            plan(),
+            workspace(),
+            RunnerReportOptions {
+                json_path: Some(impossible.to_string_lossy().into_owned()),
+                junit_path: None,
+            },
+        )
+        .expect("start with invalid runtime destination");
+    let done = wait_terminal(&service, &started.run_id);
+    let result = done.result.expect("diagnostic result");
+    assert_eq!(result.status, RunStatus::Error);
+    assert_eq!(result.exit_code, 4);
+    assert_eq!(result.termination.reason, "report_write_failed");
+    assert!(result.termination.message.is_some());
+    assert!(!result.report_committed);
+    assert_eq!(
+        result.summary.passed, 1,
+        "original case counts stay visible"
+    );
+    assert!(!impossible.exists());
+
+    let history = service.history();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].status, RunStatus::Error);
+    assert_eq!(history[0].exit_code, 4);
+}
+
+#[test]
+fn invalid_report_destinations_fail_before_the_worker_or_transport_is_created() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = Arc::clone(&calls);
+    let service = RunnerService::with_transport(move || {
+        factory_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(ImmediateTransport))
+    });
+
+    let duplicate = service
+        .start_with_reports(
+            plan(),
+            workspace(),
+            RunnerReportOptions {
+                json_path: Some(r"C:\Reports\same-report.out".to_string()),
+                junit_path: Some(r"c:/reports/./SAME-REPORT.OUT".to_string()),
+            },
+        )
+        .expect_err("duplicate destination");
+    assert_eq!(duplicate.code, "runner_report_path_duplicate");
+
+    let empty = service
+        .start_with_reports(
+            plan(),
+            workspace(),
+            RunnerReportOptions {
+                json_path: Some("  ".to_string()),
+                junit_path: None,
+            },
+        )
+        .expect_err("empty destination");
+    assert_eq!(empty.code, "runner_report_path_empty");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(service.history().is_empty());
+    assert_eq!(
+        service
+            .poll("run-0000000000000001")
+            .expect_err("no run")
+            .code,
+        "runner_not_found"
     );
 }

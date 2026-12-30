@@ -7,15 +7,17 @@
 //! starts, so polling a run id cannot observe another run's progress.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::report::{commit_run_report, RecentRunHistory, RecentRunSummary, ReportFormat};
 use crate::runner::{
-    execute_plan_with_progress, validate_run_plan, RunPlan, RunResult, RunnerTransport,
-    SystemClock, WorkspaceSnapshot,
+    execute_plan_with_progress, validate_run_plan, RunPlan, RunResult, RunnerClock,
+    RunnerTransport, SystemClock, WorkspaceSnapshot,
 };
 use crate::runner_progress::{RunProgress, RunProgressSnapshot, DEFAULT_PROGRESS_CAPACITY};
 
@@ -58,6 +60,15 @@ pub struct RunnerCancelled {
     /// `true` when this call requested cancellation of a still-running run;
     /// `false` when the run was already terminal (idempotent no-op).
     pub accepted: bool,
+}
+
+/// Optional report destinations for one GUI run. Paths are supplied by the
+/// user through a native save dialog; they are not stored in application data.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunnerReportOptions {
+    pub json_path: Option<String>,
+    pub junit_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -132,6 +143,7 @@ struct ServiceState {
 pub struct RunnerService {
     state: Mutex<ServiceState>,
     transport_factory: TransportFactory,
+    history: Arc<Mutex<RecentRunHistory>>,
 }
 
 impl Default for RunnerService {
@@ -155,6 +167,7 @@ impl RunnerService {
         Self {
             state: Mutex::new(ServiceState::default()),
             transport_factory: Arc::new(factory),
+            history: Arc::new(Mutex::new(RecentRunHistory::new())),
         }
     }
 
@@ -170,8 +183,21 @@ impl RunnerService {
         plan: RunPlan,
         workspace: WorkspaceSnapshot,
     ) -> Result<RunnerStarted, RunnerStartError> {
+        self.start_with_reports(plan, workspace, RunnerReportOptions::default())
+    }
+
+    /// Start with optional report destinations. Path validation happens before
+    /// the busy check or worker spawn. The report boundary and volatile history
+    /// run in the worker before its terminal outcome becomes observable.
+    pub fn start_with_reports(
+        &self,
+        plan: RunPlan,
+        workspace: WorkspaceSnapshot,
+        reports: RunnerReportOptions,
+    ) -> Result<RunnerStarted, RunnerStartError> {
         validate_run_plan(&plan, &workspace)
             .map_err(|error| RunnerStartError::new(error.error_code, error.message))?;
+        let report_targets = normalize_report_options(&reports)?;
 
         let mut state = self.lock_state();
         if let Some(active) = state.active.as_ref() {
@@ -195,7 +221,10 @@ impl RunnerService {
         let worker_cancel = cancel.clone();
         let worker_progress = Arc::clone(&progress);
         let worker_outcome = Arc::clone(&outcome);
+        let worker_history = Arc::clone(&self.history);
+        let worker_run_id = run_id.clone();
         let factory = Arc::clone(&self.transport_factory);
+        let started_at_ms = SystemClock.now_ms();
         let worker = thread::Builder::new()
             .name("apilite-runner".to_string())
             .spawn(move || {
@@ -210,21 +239,37 @@ impl RunnerService {
                             });
                         }
                     };
-                    match execute_plan_with_progress(
+                    let mut result = execute_plan_with_progress(
                         &plan,
                         &workspace,
                         transport.as_ref(),
                         &SystemClock,
                         &worker_cancel,
                         &worker_progress,
-                    ) {
-                        Ok(result) => Ok(result),
-                        Err(error) => Err(RunnerFailure {
-                            exit_code: error.exit_code(),
-                            code: error.error_code.to_string(),
-                            message: error.message,
-                        }),
-                    }
+                    )
+                    .map_err(|error| RunnerFailure {
+                        exit_code: error.exit_code(),
+                        code: error.error_code.to_string(),
+                        message: error.message,
+                    })?;
+                    let refs: Vec<(ReportFormat, &Path)> = report_targets
+                        .iter()
+                        .map(|(format, path)| (*format, path.as_path()))
+                        .collect();
+                    let mut history = lock_recover(&worker_history);
+                    // Failure is already reflected in the result as
+                    // Error/exit 4/report_write_failed and in history; the
+                    // worker still completes with that diagnostic result.
+                    let _ = commit_run_report(
+                        &plan,
+                        &mut result,
+                        &worker_run_id,
+                        started_at_ms,
+                        &refs,
+                        Some(&mut history),
+                    );
+                    drop(history);
+                    Ok(result)
                 }));
                 let terminal = execution.unwrap_or_else(|_| {
                     Err(RunnerFailure {
@@ -308,6 +353,16 @@ impl RunnerService {
         })
     }
 
+    /// Volatile, newest-first, bounded run summaries. Only completed report
+    /// boundaries are recorded; polling never appends duplicate entries.
+    pub fn history(&self) -> Vec<RecentRunSummary> {
+        lock_recover(&self.history)
+            .entries()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     /// Best-effort cancellation used during window close and process exit.
     pub fn cancel_all(&self) {
         if let Some(active) = self.lock_state().active.as_ref() {
@@ -321,6 +376,56 @@ impl Drop for RunnerService {
         let active = self.lock_state().active.take();
         drop(active); // ActiveRun::drop cancels and joins outside the state lock.
     }
+}
+
+fn normalize_report_options(
+    options: &RunnerReportOptions,
+) -> Result<Vec<(ReportFormat, PathBuf)>, RunnerStartError> {
+    let mut targets = Vec::with_capacity(2);
+    for (format, path) in [
+        (ReportFormat::Json, options.json_path.as_deref()),
+        (ReportFormat::Junit, options.junit_path.as_deref()),
+    ] {
+        let Some(path) = path else {
+            continue;
+        };
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(RunnerStartError::new(
+                "runner_report_path_empty",
+                "report destination path is empty",
+            ));
+        }
+        if Path::new(trimmed).file_name().is_none() {
+            return Err(RunnerStartError::new(
+                "runner_report_path_invalid",
+                "report destination must include a file name",
+            ));
+        }
+        if targets
+            .iter()
+            .any(|(_, existing): &(ReportFormat, PathBuf)| {
+                path_key(&existing.to_string_lossy()) == path_key(trimmed)
+            })
+        {
+            return Err(RunnerStartError::new(
+                "runner_report_path_duplicate",
+                "JSON and JUnit reports cannot use the same destination",
+            ));
+        }
+        targets.push((format, PathBuf::from(trimmed)));
+    }
+    Ok(targets)
+}
+
+fn path_key(path: &str) -> String {
+    // Windows destinations are case-insensitive and accept either separator;
+    // lexical normalization catches equivalent spellings before the worker.
+    let normalized: PathBuf = Path::new(path.trim()).components().collect();
+    normalized
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_lowercase()
 }
 
 fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

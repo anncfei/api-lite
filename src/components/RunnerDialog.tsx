@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Play, Square } from "lucide-react";
-import { backend, errorMessage } from "../lib/ipc";
+import { backend, errorMessage, pickSavePath } from "../lib/ipc";
 import { buildRunnerWorkspace } from "../lib/runnerWorkspace";
 import { formatBytes, formatDuration } from "../lib/utils";
 import { useAppStore } from "../store";
@@ -13,6 +13,8 @@ import type {
   RunnerPhase,
   RunnerProgressEvent,
   RunnerProgressSnapshot,
+  RunnerRecentSummary,
+  RunnerReportOptions,
   RunnerResult,
   RunnerRunPlan,
   RunnerRunStatus,
@@ -107,6 +109,41 @@ function CaseRow({ item, requestName }: { item: RunnerCaseResult; requestName: s
   );
 }
 
+function ReportTargetRow({
+  label,
+  path,
+  disabled,
+  onPick,
+  onClear,
+}: {
+  label: string;
+  path: string | null;
+  disabled: boolean;
+  onPick: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 rounded border border-[var(--border)] bg-[var(--panel)]/60 p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-ui-xs font-medium text-[var(--text-soft)]">{label}</span>
+        <span className="min-w-0 max-w-full flex-1 truncate font-mono text-ui-2xs text-[var(--text-faint)]" title={path ?? undefined}>
+          {path ?? "未选择（不写盘）"}
+        </span>
+      </div>
+      <div className="flex gap-1.5">
+        <button type="button" className="btn h-7 px-2 text-ui-2xs" onClick={onPick} disabled={disabled}>
+          {path ? "更换路径" : "选择路径"}
+        </button>
+        {path ? (
+          <button type="button" className="btn h-7 px-2 text-ui-2xs" onClick={onClear} disabled={disabled}>
+            清除
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function RunnerDialog() {
   const collections = useAppStore((state) => state.collections);
   const requests = useAppStore((state) => state.requests);
@@ -138,6 +175,14 @@ export function RunnerDialog() {
   const [failure, setFailure] = useState<RunnerFailure | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [reportJsonPath, setReportJsonPath] = useState<string | null>(null);
+  const [reportJunitPath, setReportJunitPath] = useState<string | null>(null);
+  const [reportPathsUsed, setReportPathsUsed] = useState<RunnerReportOptions>({
+    jsonPath: null,
+    junitPath: null,
+  });
+  const [history, setHistory] = useState<RunnerRecentSummary[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const availableRequests = useMemo(
     () => requests.filter((request) => request.collectionId === collectionId),
@@ -203,11 +248,29 @@ export function RunnerDialog() {
     };
   }, [runId, phase]);
 
+  useEffect(() => {
+    let current = true;
+    void backend
+      .runnerHistory()
+      .then((entries) => {
+        if (!current) return;
+        setHistory(entries);
+        setHistoryError(null);
+      })
+      .catch((error: unknown) => {
+        if (!current) return;
+        setHistoryError(`读取最近运行失败：${errorMessage(error)}`);
+      });
+    return () => {
+      current = false;
+    };
+  }, [phase, runId]);
+
   const iterationsValue = parseIntegerInput(iterations);
   const maxAttemptsValue = parseIntegerInput(maxAttempts);
   const delayMsValue = parseIntegerInput(delayMs);
   const timeoutSecondsValue = parseIntegerInput(timeoutSeconds);
-  const validationError = !collectionId || !collections.some((collection) => collection.id === collectionId)
+  const planValidationError = !collectionId || !collections.some((collection) => collection.id === collectionId)
     ? "请选择集合。"
     : availableRequests.length === 0
       ? "该集合没有关联请求；请先在集合中创建并保存请求。"
@@ -224,6 +287,15 @@ export function RunnerDialog() {
                 : timeoutSecondsValue === null || timeoutSecondsValue < 1 || timeoutSecondsValue > 1_800
                   ? "运行超时须为 1–1800 秒的整数。"
                   : null;
+  const reportValidationError =
+    reportJsonPath !== null && reportJsonPath.trim() === ""
+      ? "JSON 报告路径不能为空。"
+      : reportJunitPath !== null && reportJunitPath.trim() === ""
+        ? "JUnit 报告路径不能为空。"
+        : reportJsonPath !== null && reportJunitPath !== null && reportJsonPath.trim() === reportJunitPath.trim()
+          ? "JSON 与 JUnit 报告不能写入同一个文件。"
+          : null;
+  const validationError = planValidationError ?? reportValidationError;
   const active = phase === "running" || phase === "cancelling";
   const locked = starting || active || cancelling;
   const cancelPending = cancelling || phase === "cancelling";
@@ -240,6 +312,23 @@ export function RunnerDialog() {
     const current = selectedIds;
     const next = checked ? [...current.filter((item) => item !== id), id] : current.filter((item) => item !== id);
     setSelection(next.length === availableRequests.length ? null : next);
+  };
+
+  const pickReportPath = async (format: "json" | "junit") => {
+    setStartError(null);
+    try {
+      const selected = await pickSavePath({
+        defaultPath: format === "json" ? "apilite-run.json" : "apilite-run.xml",
+        filters: format === "json"
+          ? [{ name: "JSON 报告", extensions: ["json"] }]
+          : [{ name: "JUnit XML 报告", extensions: ["xml"] }],
+      });
+      if (!selected) return;
+      if (format === "json") setReportJsonPath(selected);
+      else setReportJunitPath(selected);
+    } catch (error) {
+      setStartError(`选择报告路径失败：${errorMessage(error)}`);
+    }
   };
 
   const handleStart = async () => {
@@ -262,12 +351,17 @@ export function RunnerDialog() {
       runtimeVariables: {},
     };
     const workspace = buildRunnerWorkspace({ collections, requests, environments, settings });
+    const reports: RunnerReportOptions = {
+      jsonPath: reportJsonPath?.trim() || null,
+      junitPath: reportJunitPath?.trim() || null,
+    };
     setStarting(true);
     setStartError(null);
     setPollError(null);
     try {
-      const started = await backend.runnerStart(plan, workspace);
+      const started = await backend.runnerStart(plan, workspace, reports);
       setRunId(started.runId);
+      setReportPathsUsed(reports);
       setProgress(null);
       setResult(null);
       setFailure(null);
@@ -305,13 +399,13 @@ export function RunnerDialog() {
     <Modal
       size="2xl"
       title="Runner 批量运行"
-      subtitle="按集合运行请求，查看有界进度与终态结果；结果仅保存在当前窗口，不写入历史或报告文件。"
+      subtitle="按集合运行请求，查看有界进度与终态结果；可选写 JSON/JUnit 报告，最近运行仅保留内存摘要。"
       onClose={locked ? undefined : close}
       dismissible={!locked}
       footer={
         <>
           <div className="mr-auto text-ui-xs text-[var(--text-faint)]">
-            {locked ? (cancelPending ? "正在取消，等待后台确认终态…" : starting ? "正在提交运行…" : "运行中，完成或取消后才能关闭窗口。") : "仅内存结果 · 并发固定为 1 · 脚本写入不持久化"}
+            {locked ? (cancelPending ? "正在取消，等待后台确认终态…" : starting ? "正在提交运行…" : "运行中，完成或取消后才能关闭窗口。") : "可选 JSON/JUnit 报告 · 最近运行仅内存摘要 · 并发固定为 1"}
           </div>
           <button className="btn" onClick={close} disabled={locked}>关闭</button>
           {active ? (
@@ -425,6 +519,28 @@ export function RunnerDialog() {
               </div>
             )}
           </div>
+          <div className="mt-3 rounded-md border border-[var(--border)] bg-[var(--panel)]/60 p-2.5">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-ui-xs font-medium text-[var(--text-soft)]">报告文件（可选）</span>
+              <span className="text-ui-2xs text-[var(--text-faint)]">全部暂存成功后替换；失败不改动旧报告</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <ReportTargetRow
+                label="JSON 报告"
+                path={reportJsonPath}
+                disabled={busy}
+                onPick={() => void pickReportPath("json")}
+                onClear={() => setReportJsonPath(null)}
+              />
+              <ReportTargetRow
+                label="JUnit 报告"
+                path={reportJunitPath}
+                disabled={busy}
+                onPick={() => void pickReportPath("junit")}
+                onClear={() => setReportJunitPath(null)}
+              />
+            </div>
+          </div>
           {validationError && !locked ? <div className="mt-2 text-ui-xs text-amber-300">{validationError}</div> : null}
         </section>
 
@@ -471,6 +587,18 @@ export function RunnerDialog() {
               <span className={`rounded bg-[var(--panel-3)] px-1.5 py-0.5 text-ui-2xs font-medium ${RUN_STATUS_CLASS[result.status]}`}>{RUN_STATUS_LABEL[result.status]}</span>
               <span className="text-ui-2xs text-[var(--text-faint)]">退出码 {result.exitCode} · 用时 {formatDuration(result.durationMs)}</span>
             </div>
+            {result.reportCommitted ? (
+              <div className="mt-2 break-all rounded border border-emerald-400/25 bg-emerald-400/6 px-2.5 py-1.5 text-ui-xs text-emerald-400">
+                {reportPathsUsed.jsonPath || reportPathsUsed.junitPath
+                  ? `报告已提交：${[reportPathsUsed.jsonPath && `JSON ${reportPathsUsed.jsonPath}`, reportPathsUsed.junitPath && `JUnit ${reportPathsUsed.junitPath}`].filter(Boolean).join(" · ")}`
+                  : "本次未请求报告文件；结果已通过无写盘提交边界。"}
+              </div>
+            ) : (
+              <div role="alert" className="mt-2 break-all rounded border border-[var(--danger)]/35 bg-[var(--danger)]/8 px-2.5 py-1.5 text-ui-xs text-[var(--danger)]">
+                报告写入失败，本次运行按错误终态处理（退出码 {result.exitCode}），未生成可用报告；已有报告未被替换。
+                {result.termination.message ? ` ${result.termination.message}` : ""}
+              </div>
+            )}
             <div className="mt-2 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
               {[
                 ["总计", result.summary.total],
@@ -523,6 +651,32 @@ export function RunnerDialog() {
             运行已结束，但后台没有返回终态结果；请关闭后重新运行。
           </div>
         ) : null}
+        <section className="rounded-md border border-[var(--border)] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-ui-sm font-semibold text-[var(--text)]">最近运行</h3>
+            <span className="text-ui-2xs text-[var(--text-faint)]">当前进程内存摘要 · 最多 50 条 · 不含响应预览或错误正文</span>
+          </div>
+          {historyError ? (
+            <div role="alert" className="mt-2 break-words rounded border border-amber-400/30 bg-amber-400/8 px-2.5 py-1.5 text-ui-xs text-amber-300">
+              {historyError}
+            </div>
+          ) : null}
+          {history.length === 0 ? (
+            <div className="mt-2 text-ui-xs text-[var(--text-faint)]">当前进程还没有已提交的运行记录；重启后清空。</div>
+          ) : (
+            <div className="mt-2 flex max-h-36 flex-col gap-1 overflow-auto scroll-thin pr-1">
+              {history.map((item) => (
+                <div key={item.runId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded border border-[var(--border)] bg-[var(--panel-2)]/55 px-2 py-1 text-ui-2xs">
+                  <span className="font-mono text-[var(--text-faint)]">{item.runId}</span>
+                  <span className={`font-medium ${RUN_STATUS_CLASS[item.status]}`}>{RUN_STATUS_LABEL[item.status]}</span>
+                  <span className="text-[var(--text-soft)]">退出码 {item.exitCode}</span>
+                  <span className="text-[var(--text-soft)]">通过 {item.summary.passed}/{item.summary.total}</span>
+                  <span className="ml-auto font-mono text-[var(--text-faint)]">{item.finishedAt}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
     </Modal>
   );

@@ -115,6 +115,7 @@ pub fn run() {
             commands::runner_start,
             commands::runner_poll,
             commands::runner_cancel,
+            commands::runner_history,
         ]);
 
     let app = builder

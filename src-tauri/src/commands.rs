@@ -2,8 +2,9 @@ use crate::db::Db;
 use crate::error::AppResult;
 use crate::http;
 use crate::models::{HttpEvent, ScriptOutcome, ScriptRunArgs, SendArgs, WsConnectArgs};
+use crate::report::RecentRunSummary;
 use crate::runner::{RunPlan, WorkspaceSnapshot};
-use crate::runner_service::{RunnerCancelled, RunnerSnapshot, RunnerStarted};
+use crate::runner_service::{RunnerCancelled, RunnerReportOptions, RunnerSnapshot, RunnerStarted};
 use crate::scripts;
 use crate::state::AppState;
 use crate::ws;
@@ -448,9 +449,13 @@ pub fn window_focus(app: AppHandle) {
 pub fn runner_start(
     plan: RunPlan,
     workspace: WorkspaceSnapshot,
+    reports: Option<RunnerReportOptions>,
     state: State<'_, AppState>,
 ) -> Result<RunnerStarted, String> {
-    state.runner.start(plan, workspace).map_err(err_string)
+    state
+        .runner
+        .start_with_reports(plan, workspace, reports.unwrap_or_default())
+        .map_err(err_string)
 }
 
 #[tauri::command(async)]
@@ -464,4 +469,9 @@ pub fn runner_cancel(
     state: State<'_, AppState>,
 ) -> Result<RunnerCancelled, String> {
     state.runner.cancel(&run_id).map_err(err_string)
+}
+
+#[tauri::command(async)]
+pub fn runner_history(state: State<'_, AppState>) -> Vec<RecentRunSummary> {
+    state.runner.history()
 }
