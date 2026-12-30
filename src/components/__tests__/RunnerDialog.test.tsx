@@ -11,6 +11,7 @@ import type {
   RequestDoc,
   RunnerProgressSnapshot,
   RunnerResult,
+  RunnerRecentSummary,
   RunnerRunPlan,
   RunnerSnapshot,
 } from "../../types";
@@ -19,11 +20,14 @@ const backendMocks = vi.hoisted(() => ({
   runnerStart: vi.fn(),
   runnerPoll: vi.fn(),
   runnerCancel: vi.fn(),
+  runnerHistory: vi.fn(),
+  pickSavePath: vi.fn(),
 }));
 
 vi.mock("../../lib/ipc", () => ({
   backend: backendMocks,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  pickSavePath: (...args: unknown[]) => backendMocks.pickSavePath(...args),
 }));
 
 import { RunnerDialog } from "../RunnerDialog";
@@ -145,6 +149,7 @@ function resultFixture(): RunnerResult {
       },
     ],
     warnings: [{ code: "capture_truncated", message: "预览已截断" }],
+    reportCommitted: true,
   };
 }
 
@@ -164,6 +169,9 @@ beforeEach(() => {
   backendMocks.runnerStart.mockReset();
   backendMocks.runnerPoll.mockReset();
   backendMocks.runnerCancel.mockReset();
+  backendMocks.runnerHistory.mockReset();
+  backendMocks.runnerHistory.mockResolvedValue([]);
+  backendMocks.pickSavePath.mockReset();
   useAppStore.setState({
     collections,
     requests,
@@ -279,6 +287,7 @@ describe("RunnerDialog", () => {
     expect(projected.collections.map((item) => item.id)).toEqual(["col-1", "col-2"]);
     expect(projected.collections[0].requests.map((item) => item.id)).toEqual(["req-1", "req-2"]);
     expect(projected.settings).toBeUndefined();
+    expect(backendMocks.runnerStart.mock.calls[0][2]).toEqual({ jsonPath: null, junitPath: null });
 
     expect(document.body.textContent).toContain("运行中");
     expect(document.body.textContent).toContain("开始用例：坏用例");
@@ -449,6 +458,118 @@ describe("RunnerDialog", () => {
     await renderDialog();
     expect(document.body.textContent).toContain("该集合没有关联请求；请先在集合中创建并保存请求。");
     expect(button("开始运行").disabled).toBe(true);
+    expect(backendMocks.runnerStart).not.toHaveBeenCalled();
+  });
+
+  it("passes selected report paths and shows committed reports plus bounded run history", async () => {
+    const summary: RunnerRecentSummary = {
+      runId: "run-7",
+      startedAt: "2026-12-31T01:00:00.000Z",
+      finishedAt: "2026-12-31T01:00:01.000Z",
+      status: "failed",
+      exitCode: 1,
+      summary: resultFixture().summary,
+    };
+    backendMocks.pickSavePath
+      .mockResolvedValueOnce("C:\\Reports\\run.json")
+      .mockResolvedValueOnce("C:\\Reports\\run.xml");
+    backendMocks.runnerStart.mockResolvedValue({ runId: "run-7" });
+    backendMocks.runnerPoll.mockResolvedValue(completedSnapshot("run-7"));
+    backendMocks.runnerHistory
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([summary]);
+
+    await renderDialog();
+    const pickButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
+      (item) => item.textContent?.trim() === "选择路径",
+    );
+    expect(pickButtons).toHaveLength(2);
+    await act(async () => {
+      pickButtons[0].click();
+      await Promise.resolve();
+      await Promise.resolve();
+      pickButtons[1].click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(backendMocks.pickSavePath).toHaveBeenNthCalledWith(1, {
+      defaultPath: "apilite-run.json",
+      filters: [{ name: "JSON 报告", extensions: ["json"] }],
+    });
+    expect(backendMocks.pickSavePath).toHaveBeenNthCalledWith(2, {
+      defaultPath: "apilite-run.xml",
+      filters: [{ name: "JUnit XML 报告", extensions: ["xml"] }],
+    });
+    expect(document.body.textContent).toContain("C:\\Reports\\run.json");
+    expect(document.body.textContent).toContain("C:\\Reports\\run.xml");
+
+    await act(async () => {
+      button("开始运行").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await settle();
+    await settle();
+    expect(backendMocks.runnerStart.mock.calls[0][2]).toEqual({
+      jsonPath: "C:\\Reports\\run.json",
+      junitPath: "C:\\Reports\\run.xml",
+    });
+    expect(document.body.textContent).toContain("报告已提交");
+    expect(document.body.textContent).toContain("JSON C:\\Reports\\run.json");
+    expect(document.body.textContent).toContain("JUnit C:\\Reports\\run.xml");
+    expect(document.body.textContent).toContain("run-7");
+    expect(document.body.textContent).toContain("通过 1/2");
+    expect(document.body.textContent).toContain("最多 50 条");
+  });
+
+  it("shows a report write failure as an explicit error terminal, not a successful result", async () => {
+    const failedReport: RunnerResult = {
+      ...resultFixture(),
+      status: "error",
+      exitCode: 4,
+      termination: { reason: "report_write_failed", message: "failed to write report: access denied" },
+      reportCommitted: false,
+    };
+    backendMocks.runnerStart.mockResolvedValue({ runId: "run-report-fail" });
+    backendMocks.runnerPoll.mockResolvedValue(completedSnapshot("run-report-fail", failedReport));
+
+    await renderDialog();
+    await act(async () => {
+      button("开始运行").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(document.body.textContent).toContain("报告写入失败");
+    expect(document.body.textContent).toContain("退出码 4");
+    expect(document.body.textContent).toContain("未生成可用报告");
+    expect(document.body.textContent).toContain("failed to write report: access denied");
+    expect(document.body.textContent).not.toContain("报告已提交");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("报告写入失败");
+    expect(button("重新运行").disabled).toBe(false);
+  });
+
+  it("blocks duplicate report destinations before submitting a run", async () => {
+    backendMocks.pickSavePath.mockResolvedValue("C:\\Reports\\same.out");
+    await renderDialog();
+    const pickButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
+      (item) => item.textContent?.trim() === "选择路径",
+    );
+    await act(async () => {
+      pickButtons[0].click();
+      await Promise.resolve();
+      await Promise.resolve();
+      pickButtons[1].click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).toContain("JSON 与 JUnit 报告不能写入同一个文件");
+    expect(button("开始运行").disabled).toBe(true);
+    await act(async () => {
+      button("开始运行").click();
+      await Promise.resolve();
+    });
     expect(backendMocks.runnerStart).not.toHaveBeenCalled();
   });
 });

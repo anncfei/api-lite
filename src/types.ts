@@ -449,6 +449,21 @@ export interface RunnerCancelled {
   accepted: boolean;
 }
 
+export interface RunnerReportOptions {
+  jsonPath: string | null;
+  junitPath: string | null;
+}
+
+/** Volatile, non-sensitive projection of one completed report boundary. */
+export interface RunnerRecentSummary {
+  runId: string;
+  startedAt: string;
+  finishedAt: string;
+  status: RunnerRunStatus;
+  exitCode: number;
+  summary: RunnerSummary;
+}
+
 export type RunnerPhase = "running" | "cancelling" | "completed";
 export type RunnerRunStatus = "passed" | "failed" | "cancelled" | "error";
 export type RunnerCaseStatus = "passed" | "failed" | "error" | "skipped" | "cancelled";
@@ -528,6 +543,7 @@ export interface RunnerResult {
   summary: RunnerSummary;
   cases: RunnerCaseResult[];
   warnings: RunnerWarning[];
+  reportCommitted: boolean;
 }
 
 export interface RunnerFailure {

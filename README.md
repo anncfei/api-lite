@@ -124,7 +124,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --bin apilite-cli
 
 stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、请求头或脚本源码；`--json` / `--junit` 写脱敏报告。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、不持久化脚本变量；`--inherit-process-env` 是显式 opt-in。
 
-桌面源码另有未发布的 Runner 适配器与按需加载的 Runner 对话框：命令 `runner_start` / `runner_poll` / `runner_cancel` 复用共享内核与有界进度，进程内同一时间最多一个运行，忙时返回 `runner_busy`，取消只设置协作令牌，终态后替换运行会使旧 `runId` 失效，worker panic 收敛为稳定失败。窗口关闭与进程退出会请求取消在途运行。在源码模式打开“Runner 批量运行”后，可按集合、环境、已保存请求、迭代、失败策略、最大尝试、重试间隔、超时和捕获策略发起运行，查看进度、取消与终态结果；并发固定为 1，**结果仅保存在当前窗口**，不写报告文件、历史或脚本变量。**该 UI 未通过已安装的 0.2.10 安装包交付，也未做真实 WebView 调用新命令的动态验收；`reportCommitted`、`persistScriptWrites`、报告落盘与跨进程历史仍未接入。** 文件上传/multipart/二进制/GraphQL body 与 OAuth2 等请求构造仍显式拒绝；没有发布 v0.3.0。
+桌面源码另有未发布的 Runner 适配器与按需加载的 Runner 对话框：命令 `runner_start` / `runner_poll` / `runner_cancel` / `runner_history` 复用共享内核与有界进度，进程内同一时间最多一个运行，忙时返回 `runner_busy`，取消只设置协作令牌，终态后替换运行会使旧 `runId` 失效，worker panic 收敛为稳定失败。窗口关闭与进程退出会请求取消在途运行。在源码模式打开“Runner 批量运行”后，可按集合、环境、已保存请求、迭代、失败策略、最大尝试、重试间隔、超时和捕获策略发起运行，查看进度、取消与终态结果；并发固定为 1。可通过原生保存对话框为本轮运行选择 JSON/JUnit 报告目标，报告在终态前提交，写失败会以 `reportCommitted=false`、`status=error`/退出码 4 明确展示且不替换原有报告；弹窗底部展示当前进程最近 50 条运行摘要。**结果正文与最近摘要仅保存在当前进程内存，不写数据库、跨进程历史或脚本变量；** 未做真实 WebView 调用新命令的验收，未通过已安装的 0.2.10 安装包交付，`persistScriptWrites` 持久化仍未接入。文件上传/multipart/二进制/GraphQL body 与 OAuth2 等请求构造仍显式拒绝；没有发布 v0.3.0。
 
 ## 数据与日志
 
@@ -141,8 +141,8 @@ stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、�
 ## 测试
 
 ```powershell
-npm run test:web       # 133 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具/工作区投影/Runner 对话框）
-npm run test:rust      # 127 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 + 4 个 Runner 服务契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI/服务适配器）
+npm run test:web       # 136 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具/工作区投影/Runner 对话框）
+npm run test:rust      # 127 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 + 7 个 Runner 服务契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI/服务适配器）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 #   若当前 WebView2 忽略该变量，可临时在 src-tauri/tauri.conf.json 的 main 窗口加入
@@ -158,7 +158,7 @@ E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，
 - 未签名安装包会触发 SmartScreen；生产发布建议配置 Authenticode。
 - 仅 Windows x64。
 - 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
-- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现。v0.3.0 的未发布切片 A–H 已提供 `execute_plan`/`execute_plan_with_progress`、报告 API、`apilite-cli run`、Tauri Runner 命令与按需加载 Runner 对话框（method/url/headers、脚本断言、重试/失败/取消/时间预算的内存结果、`pm.execution.setNextRequest` 流程控制、`delayMs`/`runTimeoutMs` 实际等待与截止、旧别名 warning、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与 observed/preview 脱敏、`RunReport` JSON/JUnit 序列化、事务性多目标落盘、统一 taint 文本脱敏、报告写失败 `status=error`/退出码 4、CLI 有界脱敏输出与报告写失败退出码 4、有界进度事件、库内报告提交与进程内最近运行摘要、后台单运行服务/取消/终态读取、前端工作区投影/计划校验/轮询/取消/终态展示）。CLI 仅接受 `WorkspaceSnapshot` JSON、未随安装包发布；Runner 对话框只在源码运行中可用，结果仅存内存，不写报告/历史，未做真实 WebView 动态验收，也未随 0.2.10 安装包发布。文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现构造在传输前显式拒绝；`persistScriptWrites`、`reportCommitted`、报告落盘与跨进程历史尚未接入 Runner UI，不得把当前安装包当作带 Runner 的发布版本。
+- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现。v0.3.0 的未发布切片 A–I 已提供 `execute_plan`/`execute_plan_with_progress`、报告 API、`apilite-cli run`、Tauri Runner 命令与按需加载 Runner 对话框（method/url/headers、脚本断言、重试/失败/取消/时间预算的内存结果、`pm.execution.setNextRequest` 流程控制、`delayMs`/`runTimeoutMs` 实际等待与截止、旧别名 warning、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与 observed/preview 脱敏、`RunReport` JSON/JUnit 序列化、事务性多目标落盘、统一 taint 文本脱敏、报告写失败 `status=error`/退出码 4、CLI 有界脱敏输出与报告写失败退出码 4、有界进度事件、库内报告提交与进程内最近运行摘要、后台单运行服务/取消/终态读取、前端工作区投影/计划校验/轮询/取消/终态展示、Runner UI 可选 JSON/JUnit 报告落盘与 `reportCommitted`/写失败语义、进程内最近运行摘要展示）。CLI 仅接受 `WorkspaceSnapshot` JSON、未随安装包发布；Runner 对话框只在源码运行中可用，结果正文与最近摘要仅存当前进程内存，未做真实 WebView 动态验收，也未随 0.2.10 安装包发布。文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 等未实现构造在传输前显式拒绝；`persistScriptWrites` 持久化与跨进程历史尚未接入 Runner UI，不得把当前安装包当作带 Runner 的发布版本。
 - 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
 
 ## 目录

@@ -3,6 +3,24 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
+## 未发布切片：v0.3.0 Runner 报告写入、reportCommitted 与最近运行摘要（切片 I）
+
+日期：2026-12-31（Asia/Shanghai）
+
+状态：**未发布，仅桌面后端/前端源码、单元/契约/组件测试与本地门禁**。版本号仍为 0.2.10；未改数据库 schema、依赖清单、更新/签名配置或发布物；未构建或发布安装包，未做真实 WebView/安装包调用报告或历史命令的动态验收，未实现 `persistScriptWrites` 持久化或跨进程历史。
+
+| 项目 | 结果 |
+| --- | --- |
+| 源码（后端） | `src-tauri/src/runner.rs` 的 `RunResult.report_committed` 标识提交边界；`report.rs` 的 `commit_run_report` 仅在成功或无目标提交时设 true、失败设 false 并记录失败摘要。`runner_service.rs` 增加 `RunnerReportOptions`、`start_with_reports(plan, workspace, reports)` 与 `history()`：创建 worker 前同步拒绝空白路径、无文件名或等价重复目标（Windows 词法规范化）；worker 执行内核后提交可选 JSON/JUnit 目标，成功/失败/取消结果均在终态可见前记录一条有界安全摘要（最新在前、最多 50 条）。报告写失败不替换旧目标，返回可读的 `status=error`/退出码 4/`report_write_failed`；无目标提交不写盘但记录摘要。`commands.rs::runner_start` 增加可选 `reports`，新增并注册 `runner_history`；`cli.rs` 的报告路径复用 `commit_run_report`（不记录最近历史） |
+| 源码（前端） | `src/types.ts` 增加 `RunnerReportOptions`、`RunnerRecentSummary` 与 `RunnerResult.reportCommitted`；`src/lib/ipc.ts` 的 `runnerStart(plan, workspace, reports)` 传可选报告目标，新增 `runnerHistory()`。`src/components/RunnerDialog.tsx` 用 `pickSavePath` 选择/清除 JSON 与 JUnit 路径（默认文件名 `apilite-run.json` / `apilite-run.xml`，前端拦截相同路径），开始运行传 trim 后目标；终态展示“报告已提交”及实际路径，或“报告写入失败”与退出码；底部“最近运行”显示当前进程内存摘要（runId、状态、退出码、通过/总数、完成时间），读取失败显式提示 |
+| 单测/契约测试 | `src-tauri/tests/runner_service_contract.rs` 增至 7 项：双目标成功提交只记一次历史、写失败保留旧报告并记错误摘要且 `reportCommitted=false`/退出码 4、空白/无文件名/大小写与 `/./` 等价重复目标在 worker 前拒绝。`src/components/__tests__/RunnerDialog.test.tsx` 增至 8 项：选择报告目标并传递、展示已提交路径与最近历史；报告写失败错误终态且可重跑；相同目标禁用开始。既有测试全部保持通过 |
+| 自动化测试 | `npm run verify` exit 0：TypeScript `tsc --noEmit` 通过；Web **136/136**（19 个测试文件）；Rust 127 个库单测 + 15 个内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 + 7 个 Runner 服务契约 = **175**；Vite 生产构建成功。Web 136 + Rust 175 + E2E 16 共 **327** 项通过（本轮新增 6 项） |
+| 静态门禁 | 先经 `cargo fmt` 规范新增 Rust 代码，再以 `scripts/with-msvc.ps1` 运行 `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` 通过；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` exit 0；`git diff --check` 通过 |
+| E2E 回归 | 启动已安装的 v0.2.10（`D:\softs\ApiLite\apilite.exe`，设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`）后运行 `npm run test:e2e`，输出 `E2E_OK`（16/16 既有链路），随后停止进程。该结果只证明旧桌面功能未回归，**不证明 GUI 报告落盘、最近运行或新命令已随安装包交付/可动态调用** |
+| 未交付/注意事项 | 最近运行只在当前进程内存，重启清空；报告目标由用户在原生保存对话框选择并可直接覆盖该普通文件（开始前只拒绝等价重复），不写入工作区快照或数据库；前端仍固定 `persistScriptWrites=false`；文件上传/表单多部分/二进制/GraphQL body 与 OAuth2 仍由内核拒绝；真实 WebView/安装包动态验收、安装/升级/报告写失败实测仍待发布准备切片；未改版本号、依赖、schema、打包/签名/更新配置，未打 tag、未构建或发布安装包 |
+
+2026-12-31 官方源核验：npm `postman-cli` 仍为 `1.104.0`（2026-12-22T12:35:19Z）、`@usebruno/cli` `4.4.0`、`@hoppscotch/cli` `0.31.4`；Apifox 官方 changelog 实取最新 `2.8.61-alpha.1`（2026-12-22），另有 2.8.59 对并发合并/进度轮询/系统代理的修复；无 12-30 后新版本，不影响已批准切片 I。
+
 ## 未发布切片：v0.3.0 前端 IPC 与按需加载 Runner UI（切片 H）
 
 日期：2026-12-30（Asia/Shanghai）

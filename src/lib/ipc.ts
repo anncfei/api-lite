@@ -14,6 +14,8 @@ import type {
   RequestDoc,
   RestoreBackupResult,
   RunnerCancelled,
+  RunnerRecentSummary,
+  RunnerReportOptions,
   RunnerRunPlan,
   RunnerSnapshot,
   RunnerStarted,
@@ -100,10 +102,14 @@ export const backend = {
   cancelHttp: (id: string) => invoke<void>("http_cancel", { id }),
   removeTemp: (id: string) => invoke<void>("temp_delete", { id }),
   clearTemp: () => invoke<number>("temp_clear"),
-  runnerStart: (plan: RunnerRunPlan, workspace: RunnerWorkspace) =>
-    invoke<RunnerStarted>("runner_start", { plan, workspace }),
+  runnerStart: (
+    plan: RunnerRunPlan,
+    workspace: RunnerWorkspace,
+    reports: RunnerReportOptions = { jsonPath: null, junitPath: null },
+  ) => invoke<RunnerStarted>("runner_start", { plan, workspace, reports }),
   runnerPoll: (runId: string) => invoke<RunnerSnapshot>("runner_poll", { runId }),
   runnerCancel: (runId: string) => invoke<RunnerCancelled>("runner_cancel", { runId }),
+  runnerHistory: () => invoke<RunnerRecentSummary[]>("runner_history"),
   runScript: (args: {
     mode: string;
     code: string;
