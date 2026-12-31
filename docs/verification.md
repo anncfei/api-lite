@@ -7,15 +7,16 @@
 
 日期：2026-12-31（Asia/Shanghai）
 
-状态：**发布验收进行中**。版本已同步为 `0.3.0`，发行候选构建、真实安装、旧桌面 E2E 与 Runner 动态验收通过；最终 tag 后构建、Release 资产与公开哈希核对完成后在本节回填最终产物记录。
+状态：**已发布**。v0.3.0 annotated tag 指向 `6da3ef315555d29118d2f02940a1ff3fc3fdd70d`（PR #24 合并提交）；PR CI run `52896556660` / job `163761006922` 全绿（8m24s）。tag 后的最终构建、静默安装、旧桌面与 Runner E2E、GitHub Release 上传及公开资产核对均已完成；Release 非草稿、非预发布。
 
 | 项目 | 结果 |
 | --- | --- |
 | 交付范围 | 共享 Rust Runner 内核、JSON/JUnit 报告与退出码 0/1/2/3/4、`apilite-cli run`、Tauri 单运行服务/进度/取消、按需加载 Runner UI、GUI 报告写入与回滚、进程内最近 50 条安全运行摘要；文件上传/multipart/二进制/GraphQL body、OAuth2、完整 `pm.*`、`persistScriptWrites` 持久化与跨进程历史仍不支持 |
 | 构建修复与脚本 | `src-tauri/Cargo.toml` 增加 `default-run = "apilite"`，解决多二进制发行构建 `failed to find main binary`；`scripts/release.ps1` 在存在 `apilite-cli.exe` 时复制独立资产、计算校验值并追加 `SHA256SUMS` |
 | 自动化门禁 | `npm run verify` exit 0：TypeScript 通过；Web **136/136**（19 文件）；Rust 127 单测 + 15 内核契约 + 6 CLI + 6 请求构造 + 14 报告/进度 + 7 Runner 服务契约 = **175**，合计 **311** 个 Web/Rust 检查；Vite 构建成功；fmt --check 与 clippy `--all-targets -- -D warnings` 通过；`git diff --check` 通过 |
-| 发行候选实机验收 | `npm run release` 成功生成 NSIS 候选并静默安装为 0.3.0；`ProductVersion`/`FileVersion` 为 0.3.0。已安装应用上 `npm run test:e2e`（`E2E_OK`，16 条旧桌面链路）与 `npm run test:e2e:runner`（`RUNNER_E2E_OK`）通过：Runner 真实通过/断言失败/取消、JSON/JUnit 报告与 sentinel 无泄漏、报告写失败不替换旧目标、重复/等价目标前置拒绝、最近运行刷新。候选 SHA-256 记录见路线图，不作为最终发布值 |
-| 最终发布核对 | 待 tag 后构建、安装、E2E、GitHub Release 上传与公开发布端点核对 |
+| 实机验收 | 最终安装包静默安装 exit 0，`ProductVersion`/`FileVersion` 为 0.3.0；已安装应用上 `npm run test:e2e`（`E2E_OK`，16 条旧桌面链路）与 `npm run test:e2e:runner`（`RUNNER_E2E_OK`，6 组）通过：Runner 真实通过/断言失败/取消、JSON/JUnit 报告与 sentinel 无泄漏、报告写失败不替换旧目标、重复/等价目标前置拒绝、最近运行刷新 |
+| 最终发布产物 | `ApiLite_0.3.0_x64-setup.exe`：**9,795,114 B（9.34 MiB）**，SHA-256 `A606C1CD359AC2429AF2ABA5258AB4FD117952D2F7F171F41681CB83819A88F7`；`.sig` 436 B，SHA-256 `65BEC827BE93166B6E7A581468A05C07B2F3E8BAB7149B8C1BC6A66DAE2C2C16`；`apilite-cli.exe`：**8,945,152 B**，SHA-256 `BBC499A982EF55A13D5538A29C51A8149E6932997D011B10AA3E336EE86476B8` |
+| Release 与公开核对 | [GitHub Release v0.3.0](https://github.com/anncfei/api-lite/releases/tag/v0.3.0) 非草稿/非预发布，5 个资产均 `uploaded`；从公开下载地址重新下载安装包与 CLI，SHA-256 与 `SHA256SUMS` 一致；公开 `latest.json` 为 `version=0.3.0`，与本地产物及公开 `SHA256SUMS` 字节一致；GitHub 资产 digest 与本地最终构建一致。前述 16 条旧桌面 E2E + 6 组 Runner E2E 均在**最终**安装包上执行 |
 
 ## 未发布切片：v0.3.0 Runner 报告写入、reportCommitted 与最近运行摘要（切片 I）
 

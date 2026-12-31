@@ -84,7 +84,7 @@ npm run build
 
 - 安装包：[GitHub Releases · v0.3.0](https://github.com/anncfei/api-lite/releases/tag/v0.3.0)（`ApiLite_0.3.0_x64-setup.exe`，9.34 MiB）；CLI 同页下载 `apilite-cli.exe`（Windows x64）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：以 [v0.3.0 Release](https://github.com/anncfei/api-lite/releases/tag/v0.3.0) 的 `SHA256SUMS` 与 `docs/verification.md` 最终验收记录为准（安装包与独立 CLI 各一行）。
+- SHA-256：安装包 `A606C1CD359AC2429AF2ABA5258AB4FD117952D2F7F171F41681CB83819A88F7`；独立 CLI `BBC499A982EF55A13D5538A29C51A8149E6932997D011B10AA3E336EE86476B8`（与 [v0.3.0 Release](https://github.com/anncfei/api-lite/releases/tag/v0.3.0) 的 `SHA256SUMS` 一致）。
 - 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3–0.3.0 单元/E2E 回归与安装验收（见验证文档）。v0.3.0 安装包实机通过 16 条旧桌面链路与 Runner 对话框/真实报告写入/失败回滚/最近运行验收。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
