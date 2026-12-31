@@ -1,7 +1,7 @@
 {
   "name": "apilite",
   "private": true,
-  "version": "0.2.10",
+  "version": "0.3.0",
   "type": "module",
   "description": "ApiLite — a lightweight local API client built with Tauri + Rust",
   "scripts": {
@@ -14,6 +14,7 @@
     "test:web": "vitest run",
     "test:rust": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --manifest-path src-tauri/Cargo.toml",
     "test:e2e": "node tests/e2e/smoke.mjs",
+    "test:e2e:runner": "node tests/e2e/runner-acceptance.mjs",
     "verify": "npm run typecheck && npm run test:web && npm run test:rust && npm run build:web",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
     "update:server": "node scripts/update-server.mjs"
