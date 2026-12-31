@@ -1,6 +1,6 @@
 # ApiLite
 
-ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman 类），使用 **Rust + Tauri 2** 构建，安装包约 **6 MB**，安装后约 **23 MB**。界面为中文、深浅双主题，数据全部保存在本机。
+ApiLite 是一个运行在 Windows 本地的轻量 API 调试工具（Postman 类），使用 **Rust + Tauri 2** 构建，安装包约 **9 MB**，安装后约 **23 MB**。界面为中文、深浅双主题，数据全部保存在本机。
 
 ![ApiLite 主界面](shots/ui-final.png)
 
@@ -82,10 +82,10 @@ npm run build
 
 ### 当前交付
 
-- 安装包：[GitHub Releases · v0.3.0](https://github.com/anncfei/api-lite/releases/tag/v0.3.0)（`ApiLite_0.3.0_x64-setup.exe`，9.34 MiB）；CLI 同页下载 `apilite-cli.exe`（Windows x64）
+- 安装包：[GitHub Releases · v0.3.1](https://github.com/anncfei/api-lite/releases/tag/v0.3.1)（`ApiLite_0.3.1_x64-setup.exe`，9.35 MiB）；CLI 同页下载 `apilite-cli.exe`（Windows x64）
 - 签名：发布页同名 `.sig` 文件（Tauri Updater 用）
-- SHA-256：安装包 `A606C1CD359AC2429AF2ABA5258AB4FD117952D2F7F171F41681CB83819A88F7`；独立 CLI `BBC499A982EF55A13D5538A29C51A8149E6932997D011B10AA3E336EE86476B8`（与 [v0.3.0 Release](https://github.com/anncfei/api-lite/releases/tag/v0.3.0) 的 `SHA256SUMS` 一致）。
-- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3–0.3.0 单元/E2E 回归与安装验收（见验证文档）。v0.3.0 安装包实机通过 16 条旧桌面链路与 Runner 对话框/真实报告写入/失败回滚/最近运行验收。
+- SHA-256：安装包 `11169C6F2D82FA1065637FE40427253A844AA386F5285D4EA23F35063BA4E147`；独立 CLI `F94CD6890FAB3C0AA0A4D384FFF8AC95C0476878F3C8BC2D4E0388EF64A62C64`（与 [v0.3.1 Release](https://github.com/anncfei/api-lite/releases/tag/v0.3.1) 的 `SHA256SUMS` 一致）。
+- 已验证：0.1.2 → 0.2.0 应用内更新；0.2.1 → 0.2.2 安装与 v2→v3 数据库迁移；0.2.3–0.3.1 单元/E2E 回归与安装验收（见验证文档）。v0.3.1 最终安装包实机通过 16 条旧桌面链路与 6 组 Runner 验收，包括 JSON/JUnit/HTML 三目标写入、失败回滚、重复目标拒绝与最近运行刷新。
 - 0.2.1 起更新源为 GitHub Release；0.2.0 的 endpoint 是占位地址，需手动安装一次 0.2.1，之后可自动更新。
 - 0.2.0 重点：修复脚本响应 API、GraphQL、Content-Type、错误终态与加密乱码；客户端池化、SSE 分块解码、临时文件生命周期、集合 secret 加密与 v2 数据库迁移；测试增至 47 个。
 - 0.2.2 重点：变量读写/删除按作用域持久化，历史默认脱敏并支持仅元数据，SQLite 访问异步化，错误路径单终态，预请求脚本可重建请求体，WebSocket 增加队列/消息上限；测试增至 65 个。
@@ -104,7 +104,7 @@ npm run build
 # 1. 修改 package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json 版本号与 CHANGELOG.md
 # 2. 构建并生成 GitHub Release 版 feed
 npm run release
-# 3. 创建 tag 与 Release，上传安装包、.sig、latest.json、SHA256SUMS
+# 3. 创建 tag 与 Release，上传安装包、.sig、apilite-cli.exe、latest.json、SHA256SUMS
 ```
 
 `npm run release -SkipBuild` 可只处理已有安装包。`latest.json` 默认使用 `https://github.com/anncfei/api-lite/releases/download/v<version>/` 作为安装包 URL；`APILITE_REPO` 可覆盖仓库名。本地更新测试设置 `APILITE_UPDATE_BASE_URL=http://127.0.0.1:5900`，并配合 `tauri.test.conf.json` 使用。生产构建要求 `tauri.conf.json` 的 endpoint 与固定 GitHub 地址一致。
@@ -113,7 +113,7 @@ npm run release
 
 ## 命令行 Runner
 
-`apilite-cli` 随 v0.3.0 GitHub Release 作为独立的 Windows x64 可执行文件发布，**不内嵌在桌面安装包中**；也可以从源码构建：
+`apilite-cli` 随 v0.3.1 GitHub Release 作为独立的 Windows x64 可执行文件发布，**不内嵌在桌面安装包中**；也可以从源码构建：
 
 ```powershell
 cargo build --manifest-path src-tauri/Cargo.toml --bin apilite-cli
@@ -159,8 +159,7 @@ E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，
 - 未签名安装包会触发 SmartScreen；生产发布建议配置 Authenticode。
 - 仅 Windows x64。
 - 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
-- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现。v0.3.0 已发布共享 Rust Runner 内核、`apilite-cli run`、Tauri Runner 命令与按需加载 Runner 对话框，支持脚本断言、重试/失败/取消/超时、`pm.execution.setNextRequest`、delay/time budget、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与脱敏、JSON/JUnit 报告（含写失败退出码 4 与回滚）、有界进度及进程内最近运行。CLI 只接受 `WorkspaceSnapshot` JSON 并作为独立资产发布；Runner 结果正文与最近摘要仅存当前进程内存。文件上传/表单多部分/二进制/GraphQL body、OAuth2、证书与跨进程历史不支持；`persistScriptWrites` 持久化仍拒绝。
-- 未发布的 v0.3.1 候选增加只读 HTML 报告（CLI `--html` 与桌面第三个报告目标），沿用 16 MiB 上限、脱敏字段和全量回滚；不改变 JSON/JUnit 报告契约与 Runner 执行语义。其发布验收见验证记录。
+- Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现。v0.3.1 已发布共享 Rust Runner 内核、`apilite-cli run`、Tauri Runner 命令与按需加载 Runner 对话框，支持脚本断言、重试/失败/取消/超时、`pm.execution.setNextRequest`、delay/time budget、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与脱敏、JSON/JUnit/HTML 报告（含写失败退出码 4、三目标互异校验与全量回滚）、有界进度及进程内最近运行。HTML 为无脚本、无外链的自包含只读摘要，使用内联样式与严格 CSP，只复用既有脱敏/截断字段，不含响应预览，受 16 MiB 上限约束。CLI 只接受 `WorkspaceSnapshot` JSON 并作为独立资产发布；Runner 结果正文与最近摘要仅存当前进程内存。文件上传/表单多部分/二进制/GraphQL body、OAuth2、证书、跨进程历史与在线报告查看不支持；`persistScriptWrites` 持久化仍拒绝。
 - 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
 
 ## 目录

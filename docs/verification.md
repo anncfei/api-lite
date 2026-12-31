@@ -1,7 +1,23 @@
-# v0.3.0 / v0.2.10 / v0.2.9 / v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.3.1 / v0.3.0 / v0.2.10 / v0.2.9 / v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
+
+## 正式版本：v0.3.1 HTML 报告、CLI --html 与三分支报告提交
+
+日期：2027-01-01（Asia/Shanghai）
+
+状态：**已发布**。PR #26 合并提交 `3400b744e8384ffed8eb2f5f6be08f76116cb182`，PR CI run `53007317613` / job `164128205171` 全绿（8m43s）；annotated tag `v0.3.1`（tag 对象 `6941c9659141883977909f2a6e23c9a6a90ca210`）指向该提交。tag 后最终构建、静默安装、旧桌面与 Runner E2E、GitHub Release 上传及公开资产核对均已完成；Release 非草稿、非预发布。
+
+| 项目 | 结果 |
+| --- | --- |
+| 交付范围 | 同一内核报告新增自包含只读 HTML；`apilite-cli run --html`、桌面 Runner 第三保存目标与 `runner_start` 的 `reports.htmlPath`；JSON/JUnit/HTML 目标在运行/传输前互异校验，沿用全部暂存—切换—失败回滚—终态前提交边界 |
+| 安全边界 | HTML 无脚本/外链/图片/iframe，CSP 限制为内联样式、`base-uri`/`form-action` 禁用，响应头不记录 referrer；全部动态字段 HTML 转义并剔除非法控制字符；CSS class 仅来自闭集；只复用既有 JSON 报告中脱敏/截断后的字段和响应状态/字节/SHA-256，不输出响应预览、请求头/请求体、脚本文本或原始错误；16 MiB 上限 |
+| 自动化门禁 | `npm run verify` exit 0：TypeScript 通过；Web **136/136**（19 文件）；Rust 127 单测 + 15 内核 + 6 CLI + 6 请求构造 + 16 报告/进度 + 7 服务 = **177**，合计 **313**；Vite 生产构建成功；`cargo fmt --check` 与 `cargo clippy --all-targets`（`RUSTFLAGS=-Dwarnings`）通过；`git diff --check` 通过 |
+| 新增/调整覆盖 | 报告契约覆盖 HTML 转义、无脚本/外链、CSP、响应预览与哨兵不泄漏、超限拒绝、JSON/JUnit/HTML 多目标回滚、路径等价重复拒绝；CLI 契约真实二进制传 `--html` 覆盖通过/失败、HTML 内容与脱敏扫描；服务契约覆盖三目标提交、路径校验和同一 run 的 `htmlPath`；组件测试覆盖 HTML 保存与重复目标阻断；安装包 E2E 扩展三目标写入、失败回滚与重复目标拒绝 |
+| 实机验收 | 最终安装包静默安装 exit 0，`D:\softs\ApiLite\apilite.exe` 的 `ProductVersion`/`FileVersion` 均为 0.3.1（23,683,072 B）；已安装应用上 `npm run test:e2e`（`E2E_OK`，16 条旧桌面链路）与 `npm run test:e2e:runner`（`RUNNER_E2E_OK`，6 组）通过：Runner 真实通过/断言失败/取消、Tauri JSON/JUnit/HTML 三目标写入、哨兵无泄漏、报告写失败恢复旧目标、重复目标前置拒绝与最近运行刷新 |
+| 最终发布产物 | `ApiLite_0.3.1_x64-setup.exe`：**9,807,857 B（9.35 MiB）**，SHA-256 `11169C6F2D82FA1065637FE40427253A844AA386F5285D4EA23F35063BA4E147`；`.sig` 436 B，SHA-256 `47469012881ACAF20F941296157DD46A19EF4C4CED590AD42EBA6C871B801344`；`apilite-cli.exe`：**8,971,264 B**，SHA-256 `F94CD6890FAB3C0AA0A4D384FFF8AC95C0476878F3C8BC2D4E0388EF64A62C64`；`latest.json` 879 B；`SHA256SUMS` 178 B |
+| Release 与公开核对 | [GitHub Release v0.3.1](https://github.com/anncfei/api-lite/releases/tag/v0.3.1) 非草稿/非预发布，5 个资产均 `uploaded`；从公开 Release 重新下载安装包、CLI、`latest.json` 与 `SHA256SUMS`，四者 SHA-256 与本地最终产物一致；公开 `latest.json` 为 `version=0.3.1`（`pub_date=2026-12-31T17:38:01Z`），GitHub 资产 digest 与最终构建一致。前述 16 条旧桌面 E2E + 6 组 Runner E2E 均在**最终**安装包上执行 |
 
 ## 正式版本：v0.3.0 共享 Runner、桌面按需加载 UI 与独立 CLI
 
@@ -17,20 +33,6 @@
 | 实机验收 | 最终安装包静默安装 exit 0，`ProductVersion`/`FileVersion` 为 0.3.0；已安装应用上 `npm run test:e2e`（`E2E_OK`，16 条旧桌面链路）与 `npm run test:e2e:runner`（`RUNNER_E2E_OK`，6 组）通过：Runner 真实通过/断言失败/取消、JSON/JUnit 报告与 sentinel 无泄漏、报告写失败不替换旧目标、重复/等价目标前置拒绝、最近运行刷新 |
 | 最终发布产物 | `ApiLite_0.3.0_x64-setup.exe`：**9,795,114 B（9.34 MiB）**，SHA-256 `A606C1CD359AC2429AF2ABA5258AB4FD117952D2F7F171F41681CB83819A88F7`；`.sig` 436 B，SHA-256 `65BEC827BE93166B6E7A581468A05C07B2F3E8BAB7149B8C1BC6A66DAE2C2C16`；`apilite-cli.exe`：**8,945,152 B**，SHA-256 `BBC499A982EF55A13D5538A29C51A8149E6932997D011B10AA3E336EE86476B8` |
 | Release 与公开核对 | [GitHub Release v0.3.0](https://github.com/anncfei/api-lite/releases/tag/v0.3.0) 非草稿/非预发布，5 个资产均 `uploaded`；从公开下载地址重新下载安装包与 CLI，SHA-256 与 `SHA256SUMS` 一致；公开 `latest.json` 为 `version=0.3.0`，与本地产物及公开 `SHA256SUMS` 字节一致；GitHub 资产 digest 与本地最终构建一致。前述 16 条旧桌面 E2E + 6 组 Runner E2E 均在**最终**安装包上执行 |
-
-## 未发布候选：v0.3.1 HTML 报告、CLI --html 与三分支报告提交
-
-日期：2027-01-01（Asia/Shanghai）
-
-状态：**本地自动化门禁通过；尚未提交、未打 tag、未构建或发布安装包**。下文待 PR/CI 合并、最终构建、真实安装与 E2E 后更新为正式发布记录；当前 `main` 最新正式版本仍为 v0.3.0。
-
-| 项目 | 结果 |
-| --- | --- |
-| 交付范围 | 同一内核报告新增自包含只读 HTML；`apilite-cli run --html`、桌面 Runner 第三保存目标与 `runner_start` 的 `reports.htmlPath`；JSON/JUnit/HTML 目标在运行/传输前互异校验，沿用全部暂存—切换—失败回滚—终态前提交边界 |
-| 安全边界 | HTML 无脚本/外链/图片/iframe，CSP 限制为内联样式、`base-uri`/`form-action` 禁用，响应头不记录 referrer；全部动态字段 HTML 转义并剔除非法控制字符；CSS class 仅来自闭集；只复用既有 JSON 报告中脱敏/截断后的字段和响应状态/字节/SHA-256，不输出响应预览、请求头/请求体、脚本文本或原始错误；16 MiB 上限 |
-| 自动化门禁 | `npm run verify` exit 0：TypeScript 通过；Web **136/136**（19 文件）；Rust 127 单测 + 15 内核 + 6 CLI + 6 请求构造 + 16 报告/进度 + 7 服务 = **177**，合计 **313**；Vite 生产构建成功；`cargo fmt --check` 与 `cargo clippy --all-targets`（`RUSTFLAGS=-Dwarnings`）通过；`git diff --check` 通过 |
-| 新增/调整覆盖 | 报告契约覆盖 HTML 转义、无脚本/外链、CSP、响应预览与哨兵不泄漏、超限拒绝、JSON/JUnit/HTML 多目标回滚、路径等价重复拒绝；CLI 契约真实二进制传 `--html` 覆盖通过/失败、HTML 内容与脱敏扫描；服务契约覆盖三目标提交、路径校验和同一 run 的 `htmlPath`；组件测试覆盖 HTML 保存与重复目标阻断；真实安装包 E2E 脚本已扩展，待最终安装后执行 |
-| 未完成 | 版本号已同步为 `0.3.1`，但 CHANGELOG 仍标 Unreleased、README 当前交付仍指向 v0.3.0；尚未打 tag、创建 Release、上传安装包/CLI、核对公开哈希，也未在真实安装包上运行旧桌面/ Runner E2E |
 
 ## 未发布切片：v0.3.0 Runner 报告写入、reportCommitted 与最近运行摘要（切片 I）
 
