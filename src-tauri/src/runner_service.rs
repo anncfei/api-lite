@@ -69,6 +69,7 @@ pub struct RunnerCancelled {
 pub struct RunnerReportOptions {
     pub json_path: Option<String>,
     pub junit_path: Option<String>,
+    pub html_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -381,10 +382,11 @@ impl Drop for RunnerService {
 fn normalize_report_options(
     options: &RunnerReportOptions,
 ) -> Result<Vec<(ReportFormat, PathBuf)>, RunnerStartError> {
-    let mut targets = Vec::with_capacity(2);
+    let mut targets = Vec::with_capacity(3);
     for (format, path) in [
         (ReportFormat::Json, options.json_path.as_deref()),
         (ReportFormat::Junit, options.junit_path.as_deref()),
+        (ReportFormat::Html, options.html_path.as_deref()),
     ] {
         let Some(path) = path else {
             continue;
@@ -410,7 +412,7 @@ fn normalize_report_options(
         {
             return Err(RunnerStartError::new(
                 "runner_report_path_duplicate",
-                "JSON and JUnit reports cannot use the same destination",
+                "report destinations must be distinct",
             ));
         }
         targets.push((format, PathBuf::from(trimmed)));
@@ -421,11 +423,25 @@ fn normalize_report_options(
 fn path_key(path: &str) -> String {
     // Windows destinations are case-insensitive and accept either separator;
     // lexical normalization catches equivalent spellings before the worker.
-    let normalized: PathBuf = Path::new(path.trim()).components().collect();
-    normalized
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_lowercase()
+    let normalized = path.trim().replace('/', "\\");
+    let prefix = if normalized.starts_with("\\\\") {
+        "\\\\"
+    } else if normalized.starts_with('\\') {
+        "\\"
+    } else {
+        ""
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in normalized.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." if parts.len() > 1 && !parts.last().is_some_and(|p| p.ends_with(':')) => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    format!("{prefix}{}", parts.join("\\").to_lowercase())
 }
 
 fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

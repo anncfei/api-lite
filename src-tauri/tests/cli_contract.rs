@@ -155,7 +155,7 @@ const FAIL_SCRIPT: &str =
     "pm.test('deliberate failure', function () { pm.expect(1).to.equal(2); });";
 
 #[test]
-fn passing_run_prints_redacted_summary_and_writes_json_and_junit() {
+fn passing_run_prints_redacted_summary_and_writes_all_reports() {
     let server = start_http(vec![(
         200,
         format!("{{\"echo\":\"{RESPONSE_MARKER}\",\"secret\":\"{SECRET}\"}}"),
@@ -164,6 +164,7 @@ fn passing_run_prints_redacted_summary_and_writes_json_and_junit() {
     let workspace_path = write_workspace(&directory, &workspace(&server.base_url, PASS_SCRIPT));
     let json_path = directory.path().join("reports/run.json");
     let junit_path = directory.path().join("reports/run.xml");
+    let html_path = directory.path().join("reports/run.html");
     fs::create_dir_all(json_path.parent().expect("report directory")).expect("create reports");
     let extra = vec![
         std::ffi::OsString::from("--collection"),
@@ -174,6 +175,8 @@ fn passing_run_prints_redacted_summary_and_writes_json_and_junit() {
         json_path.clone().into_os_string(),
         std::ffi::OsString::from("--junit"),
         junit_path.clone().into_os_string(),
+        std::ffi::OsString::from("--html"),
+        html_path.clone().into_os_string(),
     ];
     let output = run(&workspace_path, &extra);
     server.finish();
@@ -223,6 +226,18 @@ fn passing_run_prints_redacted_summary_and_writes_json_and_junit() {
         );
     }
 
+    let html = fs::read_to_string(&html_path).expect("read HTML report");
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("Content-Security-Policy"), "{html}");
+    assert!(html.contains("response is ok"), "{html}");
+    assert!(
+        !html.contains("<script"),
+        "HTML report must stay script-free"
+    );
+    for forbidden in [SECRET, RESPONSE_MARKER, "X-CLI-Secret"] {
+        assert!(!html.contains(forbidden), "HTML report leaked {forbidden}");
+    }
+
     let junit = fs::read_to_string(&junit_path).expect("read JUnit report");
     assert!(junit.starts_with("<?xml"), "{junit}");
     assert!(
@@ -245,6 +260,7 @@ fn failing_assertion_returns_exit_one_and_failed_reports() {
     let workspace_path = write_workspace(&directory, &workspace(&server.base_url, FAIL_SCRIPT));
     let json_path = directory.path().join("run.json");
     let junit_path = directory.path().join("run.xml");
+    let html_path = directory.path().join("run.html");
     let extra = vec![
         std::ffi::OsString::from("--collection"),
         std::ffi::OsString::from("col-cli"),
@@ -254,6 +270,8 @@ fn failing_assertion_returns_exit_one_and_failed_reports() {
         json_path.clone().into_os_string(),
         std::ffi::OsString::from("--junit"),
         junit_path.clone().into_os_string(),
+        std::ffi::OsString::from("--html"),
+        html_path.clone().into_os_string(),
     ];
     let output = run(&workspace_path, &extra);
     server.finish();
@@ -291,6 +309,9 @@ fn failing_assertion_returns_exit_one_and_failed_reports() {
     let junit = fs::read_to_string(&junit_path).expect("read JUnit report");
     assert!(junit.contains("<failure "), "{junit}");
     assert!(junit.contains("failures=\"1\""), "{junit}");
+    let html = fs::read_to_string(&html_path).expect("read HTML report");
+    assert!(html.contains("deliberate failure"), "{html}");
+    assert!(html.contains("失败"), "{html}");
 }
 
 #[test]

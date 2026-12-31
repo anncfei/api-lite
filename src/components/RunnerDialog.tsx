@@ -177,9 +177,11 @@ export function RunnerDialog() {
   const [pollError, setPollError] = useState<string | null>(null);
   const [reportJsonPath, setReportJsonPath] = useState<string | null>(null);
   const [reportJunitPath, setReportJunitPath] = useState<string | null>(null);
+  const [reportHtmlPath, setReportHtmlPath] = useState<string | null>(null);
   const [reportPathsUsed, setReportPathsUsed] = useState<RunnerReportOptions>({
     jsonPath: null,
     junitPath: null,
+    htmlPath: null,
   });
   const [history, setHistory] = useState<RunnerRecentSummary[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -287,14 +289,19 @@ export function RunnerDialog() {
                 : timeoutSecondsValue === null || timeoutSecondsValue < 1 || timeoutSecondsValue > 1_800
                   ? "运行超时须为 1–1800 秒的整数。"
                   : null;
+  const requestedReportPaths = [reportJsonPath, reportJunitPath, reportHtmlPath]
+    .filter((path): path is string => path !== null)
+    .map((path) => path.trim());
   const reportValidationError =
     reportJsonPath !== null && reportJsonPath.trim() === ""
       ? "JSON 报告路径不能为空。"
       : reportJunitPath !== null && reportJunitPath.trim() === ""
         ? "JUnit 报告路径不能为空。"
-        : reportJsonPath !== null && reportJunitPath !== null && reportJsonPath.trim() === reportJunitPath.trim()
-          ? "JSON 与 JUnit 报告不能写入同一个文件。"
-          : null;
+        : reportHtmlPath !== null && reportHtmlPath.trim() === ""
+          ? "HTML 报告路径不能为空。"
+          : new Set(requestedReportPaths).size !== requestedReportPaths.length
+            ? "三种报告不能写入同一个文件。"
+            : null;
   const validationError = planValidationError ?? reportValidationError;
   const active = phase === "running" || phase === "cancelling";
   const locked = starting || active || cancelling;
@@ -314,18 +321,21 @@ export function RunnerDialog() {
     setSelection(next.length === availableRequests.length ? null : next);
   };
 
-  const pickReportPath = async (format: "json" | "junit") => {
+  const pickReportPath = async (format: "json" | "junit" | "html") => {
     setStartError(null);
     try {
       const selected = await pickSavePath({
-        defaultPath: format === "json" ? "apilite-run.json" : "apilite-run.xml",
+        defaultPath: format === "json" ? "apilite-run.json" : format === "junit" ? "apilite-run.xml" : "apilite-run.html",
         filters: format === "json"
           ? [{ name: "JSON 报告", extensions: ["json"] }]
-          : [{ name: "JUnit XML 报告", extensions: ["xml"] }],
+          : format === "junit"
+            ? [{ name: "JUnit XML 报告", extensions: ["xml"] }]
+            : [{ name: "HTML 报告", extensions: ["html"] }],
       });
       if (!selected) return;
       if (format === "json") setReportJsonPath(selected);
-      else setReportJunitPath(selected);
+      else if (format === "junit") setReportJunitPath(selected);
+      else setReportHtmlPath(selected);
     } catch (error) {
       setStartError(`选择报告路径失败：${errorMessage(error)}`);
     }
@@ -354,6 +364,7 @@ export function RunnerDialog() {
     const reports: RunnerReportOptions = {
       jsonPath: reportJsonPath?.trim() || null,
       junitPath: reportJunitPath?.trim() || null,
+      htmlPath: reportHtmlPath?.trim() || null,
     };
     setStarting(true);
     setStartError(null);
@@ -399,13 +410,13 @@ export function RunnerDialog() {
     <Modal
       size="2xl"
       title="Runner 批量运行"
-      subtitle="按集合运行请求，查看有界进度与终态结果；可选写 JSON/JUnit 报告，最近运行仅保留内存摘要。"
+      subtitle="按集合运行请求，查看有界进度与终态结果；可选写 JSON/JUnit/自包含 HTML 报告，最近运行仅保留内存摘要。"
       onClose={locked ? undefined : close}
       dismissible={!locked}
       footer={
         <>
           <div className="mr-auto text-ui-xs text-[var(--text-faint)]">
-            {locked ? (cancelPending ? "正在取消，等待后台确认终态…" : starting ? "正在提交运行…" : "运行中，完成或取消后才能关闭窗口。") : "可选 JSON/JUnit 报告 · 最近运行仅内存摘要 · 并发固定为 1"}
+            {locked ? (cancelPending ? "正在取消，等待后台确认终态…" : starting ? "正在提交运行…" : "运行中，完成或取消后才能关闭窗口。") : "可选 JSON/JUnit/HTML 报告 · 最近运行仅内存摘要 · 并发固定为 1"}
           </div>
           <button className="btn" onClick={close} disabled={locked}>关闭</button>
           {active ? (
@@ -524,7 +535,7 @@ export function RunnerDialog() {
               <span className="text-ui-xs font-medium text-[var(--text-soft)]">报告文件（可选）</span>
               <span className="text-ui-2xs text-[var(--text-faint)]">全部暂存成功后替换；失败不改动旧报告</span>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <ReportTargetRow
                 label="JSON 报告"
                 path={reportJsonPath}
@@ -538,6 +549,13 @@ export function RunnerDialog() {
                 disabled={busy}
                 onPick={() => void pickReportPath("junit")}
                 onClear={() => setReportJunitPath(null)}
+              />
+              <ReportTargetRow
+                label="HTML 报告"
+                path={reportHtmlPath}
+                disabled={busy}
+                onPick={() => void pickReportPath("html")}
+                onClear={() => setReportHtmlPath(null)}
               />
             </div>
           </div>
@@ -589,8 +607,8 @@ export function RunnerDialog() {
             </div>
             {result.reportCommitted ? (
               <div className="mt-2 break-all rounded border border-emerald-400/25 bg-emerald-400/6 px-2.5 py-1.5 text-ui-xs text-emerald-400">
-                {reportPathsUsed.jsonPath || reportPathsUsed.junitPath
-                  ? `报告已提交：${[reportPathsUsed.jsonPath && `JSON ${reportPathsUsed.jsonPath}`, reportPathsUsed.junitPath && `JUnit ${reportPathsUsed.junitPath}`].filter(Boolean).join(" · ")}`
+                {reportPathsUsed.jsonPath || reportPathsUsed.junitPath || reportPathsUsed.htmlPath
+                  ? `报告已提交：${[reportPathsUsed.jsonPath && `JSON ${reportPathsUsed.jsonPath}`, reportPathsUsed.junitPath && `JUnit ${reportPathsUsed.junitPath}`, reportPathsUsed.htmlPath && `HTML ${reportPathsUsed.htmlPath}`].filter(Boolean).join(" · ")}`
                   : "本次未请求报告文件；结果已通过无写盘提交边界。"}
               </div>
             ) : (

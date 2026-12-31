@@ -224,10 +224,11 @@ fn worker_panic_is_contained_as_a_stable_failure_not_a_live_run() {
 }
 
 #[test]
-fn report_commit_writes_both_targets_and_records_history_once() {
+fn report_commit_writes_all_targets_and_records_history_once() {
     let directory = tempfile::tempdir().expect("tempdir");
     let json_path = directory.path().join("report.json");
     let junit_path = directory.path().join("report.xml");
+    let html_path = directory.path().join("report.html");
     let service = RunnerService::with_transport(|| Ok(Box::new(ImmediateTransport)));
     let started = service
         .start_with_reports(
@@ -236,6 +237,7 @@ fn report_commit_writes_both_targets_and_records_history_once() {
             RunnerReportOptions {
                 json_path: Some(json_path.to_string_lossy().into_owned()),
                 junit_path: Some(junit_path.to_string_lossy().into_owned()),
+                html_path: Some(html_path.to_string_lossy().into_owned()),
             },
         )
         .expect("start with reports");
@@ -251,6 +253,10 @@ fn report_commit_writes_both_targets_and_records_history_once() {
     assert!(std::fs::read_to_string(&junit_path)
         .expect("JUnit report")
         .starts_with("<?xml"));
+    let html = std::fs::read_to_string(&html_path).expect("HTML report");
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("Content-Security-Policy"));
+    assert!(!html.to_ascii_lowercase().contains("<script"));
 
     let history = service.history();
     assert_eq!(history.len(), 1);
@@ -290,6 +296,7 @@ fn report_write_failure_is_terminal_error_exit_four_and_is_recorded() {
             RunnerReportOptions {
                 json_path: Some(impossible.to_string_lossy().into_owned()),
                 junit_path: None,
+                html_path: None,
             },
         )
         .expect("start with invalid runtime destination");
@@ -328,10 +335,24 @@ fn invalid_report_destinations_fail_before_the_worker_or_transport_is_created() 
             RunnerReportOptions {
                 json_path: Some(r"C:\Reports\same-report.out".to_string()),
                 junit_path: Some(r"c:/reports/./SAME-REPORT.OUT".to_string()),
+                html_path: None,
             },
         )
         .expect_err("duplicate destination");
     assert_eq!(duplicate.code, "runner_report_path_duplicate");
+
+    let duplicate_html = service
+        .start_with_reports(
+            plan(),
+            workspace(),
+            RunnerReportOptions {
+                json_path: Some(r"C:\Reports\same-report.out".to_string()),
+                junit_path: None,
+                html_path: Some(r"c:/reports/./SAME-REPORT.OUT".to_string()),
+            },
+        )
+        .expect_err("duplicate destination");
+    assert_eq!(duplicate_html.code, "runner_report_path_duplicate");
 
     let empty = service
         .start_with_reports(
@@ -340,6 +361,7 @@ fn invalid_report_destinations_fail_before_the_worker_or_transport_is_created() 
             RunnerReportOptions {
                 json_path: Some("  ".to_string()),
                 junit_path: None,
+                html_path: None,
             },
         )
         .expect_err("empty destination");
