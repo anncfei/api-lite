@@ -1,7 +1,21 @@
-# v0.2.10 / v0.2.9 / v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
+# v0.3.0 / v0.2.10 / v0.2.9 / v0.2.8 / v0.2.7 / v0.2.6 / v0.2.5 / v0.2.4 / v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0 验证记录
 
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
+
+## 正式版本：v0.3.0 共享 Runner、桌面按需加载 UI 与独立 CLI
+
+日期：2026-12-31（Asia/Shanghai）
+
+状态：**发布验收进行中**。版本已同步为 `0.3.0`，发行候选构建、真实安装、旧桌面 E2E 与 Runner 动态验收通过；最终 tag 后构建、Release 资产与公开哈希核对完成后在本节回填最终产物记录。
+
+| 项目 | 结果 |
+| --- | --- |
+| 交付范围 | 共享 Rust Runner 内核、JSON/JUnit 报告与退出码 0/1/2/3/4、`apilite-cli run`、Tauri 单运行服务/进度/取消、按需加载 Runner UI、GUI 报告写入与回滚、进程内最近 50 条安全运行摘要；文件上传/multipart/二进制/GraphQL body、OAuth2、完整 `pm.*`、`persistScriptWrites` 持久化与跨进程历史仍不支持 |
+| 构建修复与脚本 | `src-tauri/Cargo.toml` 增加 `default-run = "apilite"`，解决多二进制发行构建 `failed to find main binary`；`scripts/release.ps1` 在存在 `apilite-cli.exe` 时复制独立资产、计算校验值并追加 `SHA256SUMS` |
+| 自动化门禁 | `npm run verify` exit 0：TypeScript 通过；Web **136/136**（19 文件）；Rust 127 单测 + 15 内核契约 + 6 CLI + 6 请求构造 + 14 报告/进度 + 7 Runner 服务契约 = **175**，合计 **311** 个 Web/Rust 检查；Vite 构建成功；fmt --check 与 clippy `--all-targets -- -D warnings` 通过；`git diff --check` 通过 |
+| 发行候选实机验收 | `npm run release` 成功生成 NSIS 候选并静默安装为 0.3.0；`ProductVersion`/`FileVersion` 为 0.3.0。已安装应用上 `npm run test:e2e`（`E2E_OK`，16 条旧桌面链路）与 `npm run test:e2e:runner`（`RUNNER_E2E_OK`）通过：Runner 真实通过/断言失败/取消、JSON/JUnit 报告与 sentinel 无泄漏、报告写失败不替换旧目标、重复/等价目标前置拒绝、最近运行刷新。候选 SHA-256 记录见路线图，不作为最终发布值 |
+| 最终发布核对 | 待 tag 后构建、安装、E2E、GitHub Release 上传与公开发布端点核对 |
 
 ## 未发布切片：v0.3.0 Runner 报告写入、reportCommitted 与最近运行摘要（切片 I）
 

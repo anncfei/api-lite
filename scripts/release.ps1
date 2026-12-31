@@ -73,6 +73,19 @@ try {
   $Stream.Dispose()
   if ($Sha) { $Sha.Dispose() }
 }
+
+$CliSource = Join-Path $Root "src-tauri\target\release\apilite-cli.exe"
+$CliHash = $null
+if (Test-Path $CliSource) {
+  $CliStream = [IO.File]::OpenRead($CliSource)
+  try {
+    $CliSha = [Security.Cryptography.SHA256]::Create()
+    $CliHash = ([BitConverter]::ToString($CliSha.ComputeHash($CliStream))).Replace("-", "").ToLowerInvariant()
+  } finally {
+    $CliStream.Dispose()
+    if ($CliSha) { $CliSha.Dispose() }
+  }
+}
 $Entry = [ordered]@{
   version   = $Version
   notes     = $Notes
@@ -98,6 +111,11 @@ $Latest = [ordered]@{
 
 Copy-Item $Installer.FullName (Join-Path $Feed $FileName) -Force
 Copy-Item $SignaturePath (Join-Path $Feed "$FileName.sig") -Force
+$ChecksumLines = "$($Hash.ToUpperInvariant())  $FileName`r`n"
+if ($CliHash) {
+  Copy-Item $CliSource (Join-Path $Feed "apilite-cli.exe") -Force
+  $ChecksumLines += "$($CliHash.ToUpperInvariant())  apilite-cli.exe`r`n"
+}
 
 $VersionsPath = Join-Path $Feed "versions.json"
 $Versions = @()
@@ -114,7 +132,7 @@ $Versions = @($Versions | Sort-Object { [version]$_.version } -Descending)
 
 [IO.File]::WriteAllText((Join-Path $Feed "latest.json"), ($Latest | ConvertTo-Json -Depth 10), $Utf8)
 [IO.File]::WriteAllText($VersionsPath, ($Versions | ConvertTo-Json -Depth 10), $Utf8)
-[IO.File]::WriteAllText((Join-Path $Feed "SHA256SUMS"), ("$($Hash.ToUpperInvariant())  $FileName`r`n"), $Utf8)
+[IO.File]::WriteAllText((Join-Path $Feed "SHA256SUMS"), $ChecksumLines, $Utf8)
 Copy-Item $Installer.FullName (Join-Path $Archive $FileName) -Force
 
 Write-Host ""
@@ -123,6 +141,10 @@ Write-Host "  version:  $Version"
 Write-Host "  installer:$($Installer.FullName)"
 Write-Host "  size:     $([math]::Round($Installer.Length / 1MB, 2)) MB"
 Write-Host "  sha256:   $Hash"
+if ($CliHash) {
+  Write-Host "  cli:      $CliSource"
+  Write-Host "  cli sha:  $CliHash"
+}
 Write-Host "  feed:     $Feed"
 Write-Host "  url:      $Url"
 Write-Host ""
@@ -130,6 +152,7 @@ Write-Host "GitHub Release:" -ForegroundColor Cyan
 Write-Host "  tag:      $Tag"
 Write-Host "  upload:   $FileName"
 Write-Host "            $FileName.sig"
+if ($CliHash) { Write-Host "            apilite-cli.exe" }
 Write-Host "            latest.json"
 Write-Host "            SHA256SUMS"
 Write-Host "  endpoint: $ExpectedEndpoint"
