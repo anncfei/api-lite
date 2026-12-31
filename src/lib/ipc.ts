@@ -105,7 +105,7 @@ export const backend = {
   runnerStart: (
     plan: RunnerRunPlan,
     workspace: RunnerWorkspace,
-    reports: RunnerReportOptions = { jsonPath: null, junitPath: null },
+    reports: RunnerReportOptions = { jsonPath: null, junitPath: null, htmlPath: null },
   ) => invoke<RunnerStarted>("runner_start", { plan, workspace, reports }),
   runnerPoll: (runId: string) => invoke<RunnerSnapshot>("runner_poll", { runId }),
   runnerCancel: (runId: string) => invoke<RunnerCancelled>("runner_cancel", { runId }),

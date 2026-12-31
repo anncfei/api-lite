@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **HTML 报告、CLI `--html` 与三分支报告提交（v0.3.1 候选，2027-01-01，尚未发布）**：在共享报告模块新增自包含 HTML 报告；`apilite-cli run --html <path>` 与桌面 Runner 的 HTML 保存路径复用同一写出边界。JSON/JUnit 的目标、回滚与错误语义保持不变，新增可选 `htmlPath` / `html_path` 后，同一运行的 JSON、JUnit、HTML 目标必须在开始前互不相同（Windows 词法等价路径拒绝），写入在终态可观察前提交，任一目标失败则恢复所有已存在目标并返回 `reportCommitted=false`、`status=error`、退出码 4。HTML 无脚本、无外部资源、响应式布局并内联样式，声明 `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'` 的 CSP；所有动态文本转义并剔除非法控制字符，只呈现既有报告中的脱敏/截断元数据、用例、断言和响应摘要，不呈现响应预览、请求头/请求体、脚本源码或原始错误；仍受 16 MiB 报告上限约束。桌面 Runner 增加第三个原生保存目标与重复路径提示，CLI、服务、报告契约和真实安装包 E2E 脚本同步覆盖三格式。版本号同步为 `0.3.1`；不改数据库 schema、依赖、Runner 执行语义、脚本持久化、报告 JSON/JUnit 字段。本地 `npm run verify` 通过：Web **136/136**（19 文件）、Rust **177**（127 单测 + 15 内核 + 6 CLI + 6 请求构造 + 16 报告/进度 + 7 服务契约），合计 **313**；fmt 与 clippy（`-D warnings`）通过。**发布验收、真实安装包及 E2E 待最终发布条目确认。**
+
 ## [0.3.0] - 2026-12-31
 
 ApiLite v0.3.0 正式发布：在既有请求调试之上加入共享 Rust Runner 内核、按需加载的桌面“Runner 批量运行”界面，以及可供 CI 使用的 `apilite-cli run`。本版安装包 `ApiLite_0.3.0_x64-setup.exe`（9.34 MiB）随 GitHub Release 发布，CLI 另以 Windows x64 可执行文件 `apilite-cli.exe` 同页发布；不改变数据库 schema，不持久化 Runner 脚本写入或跨进程运行历史。

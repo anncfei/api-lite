@@ -117,14 +117,14 @@ npm run release
 
 ```powershell
 cargo build --manifest-path src-tauri/Cargo.toml --bin apilite-cli
-.\src-tauri\target\debug\apilite-cli.exe run --workspace snapshot.json --collection <collectionId> --json report.json --junit report.xml
+.\src-tauri\target\debug\apilite-cli.exe run --workspace snapshot.json --collection <collectionId> --json report.json --junit report.xml --html report.html
 ```
 
 `--workspace` 接受 Rust 内核的 `WorkspaceSnapshot` JSON 文件或 `-`（stdin），不是 Postman 导出文件。可用 `--environment`、可重复的 `--request`、`--iterations`、`--failure-policy`、`--max-attempts`、`--delay-ms`、`--run-timeout-ms`、`--capture`、`--preview-bytes`、`--var KEY=VALUE`、`--inherit-process-env`、`--summary-only` 控制运行和输出；完整选项以 `apilite-cli run --help` 为准。退出码沿用 0 通过、1 断言/请求失败、2 用法/加载/配置错误、3 取消、4 内部/报告写入失败，优先级以 [ADR-0005](docs/decisions/runner.md) 为准。
 
-stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、请求头或脚本源码；`--json` / `--junit` 写脱敏报告。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、不持久化脚本变量；`--inherit-process-env` 是显式 opt-in。
+stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、请求头或脚本源码；`--json` / `--junit` / `--html` 写脱敏报告，三种目标必须互不相同。HTML 为无脚本/外链的自包含只读摘要，只呈现与 JSON 报告相同的既有脱敏字段（不含响应预览），并受 16 MiB 报告上限约束。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、不持久化脚本变量；`--inherit-process-env` 是显式 opt-in。
 
-桌面端提供按需加载的 Runner 对话框，命令 `runner_start` / `runner_poll` / `runner_cancel` / `runner_history` 复用共享内核与有界进度，进程内同一时间最多一个运行，忙时返回 `runner_busy`，取消只设置协作令牌，终态后替换运行会使旧 `runId` 失效，worker panic 收敛为稳定失败。窗口关闭与进程退出会请求取消在途运行。从命令面板打开“运行集合”或“Runner 批量运行”后，可按集合、环境、已保存请求、迭代、失败策略、最大尝试、重试间隔、超时和捕获策略发起运行，查看进度、取消与终态结果；并发固定为 1。可通过原生保存对话框为本轮运行选择 JSON/JUnit 报告目标，报告在终态前提交，写失败会以 `reportCommitted=false`、`status=error`/退出码 4 明确展示且不替换原有报告；弹窗底部展示当前进程最近 50 条运行摘要。**结果正文与最近摘要仅保存在当前进程内存，不写数据库、跨进程历史或脚本变量；** `persistScriptWrites` 持久化仍未接入。文件上传/multipart/二进制/GraphQL body 与 OAuth2 等请求构造仍显式拒绝。
+桌面端提供按需加载的 Runner 对话框，命令 `runner_start` / `runner_poll` / `runner_cancel` / `runner_history` 复用共享内核与有界进度，进程内同一时间最多一个运行，忙时返回 `runner_busy`，取消只设置协作令牌，终态后替换运行会使旧 `runId` 失效，worker panic 收敛为稳定失败。窗口关闭与进程退出会请求取消在途运行。从命令面板打开“运行集合”或“Runner 批量运行”后，可按集合、环境、已保存请求、迭代、失败策略、最大尝试、重试间隔、超时和捕获策略发起运行，查看进度、取消与终态结果；并发固定为 1。可通过原生保存对话框为本轮运行选择 JSON/JUnit/HTML 报告目标，三个目标必须互不相同；报告在终态前提交，写失败会以 `reportCommitted=false`、`status=error`/退出码 4 明确展示且不替换任何原有目标；弹窗底部展示当前进程最近 50 条运行摘要。HTML 是自包含的只读摘要（无脚本/外链，只含既有脱敏字段与响应摘要，不含响应预览），不是在线查看服务。**结果正文与最近摘要仅保存在当前进程内存，不写数据库、跨进程历史或脚本变量；** `persistScriptWrites` 持久化仍未接入。文件上传/multipart/二进制/GraphQL body 与 OAuth2 等请求构造仍显式拒绝。
 
 ## 数据与日志
 
@@ -142,13 +142,13 @@ stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、�
 
 ```powershell
 npm run test:web       # 136 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具/工作区投影/Runner 对话框）
-npm run test:rust      # 127 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 14 个报告/进度契约 + 7 个 Runner 服务契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI/服务适配器）
+npm run test:rust      # 127 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 16 个报告/进度契约 + 7 个 Runner 服务契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI/服务适配器）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 #   若当前 WebView2 忽略该变量，可临时在 src-tauri/tauri.conf.json 的 main 窗口加入
 #   "additionalBrowserArgs": "--remote-debugging-port=9222"，跑完 E2E 后务必还原配置。
 npm run test:e2e       # 连接 9222，自动启动随机端口的 HTTP/WS echo 服务
-npm run test:e2e:runner # 连接 9222，验收已安装应用的 Runner UI、真实报告写出与最近运行
+npm run test:e2e:runner # 连接 9222，验收已安装应用的 Runner UI、真实 JSON/JUnit/HTML 报告写出与最近运行
 ```
 
 E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，通过 CDP 操作真实窗口，覆盖 HTTP、SSE 流式、取消请求、WebSocket 收发、环境变量持久化与保存无冲突/校验、URL 与 metadata 历史脱敏、备份创建、弹窗快捷键守卫、嵌套弹窗层级/焦点恢复、命令面板打开设置/环境变量/导入与历史清空确认共 16 条链路。
@@ -160,6 +160,7 @@ E2E 脚本 `tests/e2e/smoke.mjs` 会启动随机端口的 HTTP/WS echo 服务，
 - 仅 Windows x64。
 - 脚本支持 `pm` 常用子集，不支持 `pm.sendRequest`、动态脚本、外部 npm 包。
 - Postman 导入覆盖 v2.1 常用字段；OAuth2 客户端凭证/授权码、证书、HTTP/3 尚未实现。v0.3.0 已发布共享 Rust Runner 内核、`apilite-cli run`、Tauri Runner 命令与按需加载 Runner 对话框，支持脚本断言、重试/失败/取消/超时、`pm.execution.setNextRequest`、delay/time budget、`none`/`raw`/`json`/`xml`/`html`/`urlencoded` body、`none`/`basic`/`bearer`/`apikey` 认证、Cookie 合并、动态变量与脱敏、JSON/JUnit 报告（含写失败退出码 4 与回滚）、有界进度及进程内最近运行。CLI 只接受 `WorkspaceSnapshot` JSON 并作为独立资产发布；Runner 结果正文与最近摘要仅存当前进程内存。文件上传/表单多部分/二进制/GraphQL body、OAuth2、证书与跨进程历史不支持；`persistScriptWrites` 持久化仍拒绝。
+- 未发布的 v0.3.1 候选增加只读 HTML 报告（CLI `--html` 与桌面第三个报告目标），沿用 16 MiB 上限、脱敏字段和全量回滚；不改变 JSON/JUnit 报告契约与 Runner 执行语义。其发布验收见验证记录。
 - 更新源为静态 `latest.json`；不支持灰度/分渠道，需动态服务器才能实现。
 
 ## 目录

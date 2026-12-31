@@ -62,6 +62,7 @@ Options:\n\
   --var <KEY=VALUE>              Explicit runtime variable (repeatable)\n\
   --json <path>                  Write the JSON run report\n\
   --junit <path>                 Write the JUnit XML report\n\
+  --html <path>                  Write the self-contained HTML run report\n\
   --summary-only                 Print only the final summary lines\n\
   --inherit-process-env          Copy the process environment into runtimeVariables\n\
   --help, -h                     Show this help\n\
@@ -105,6 +106,7 @@ struct ParsedCommand {
     secret_values: Vec<String>,
     json_path: Option<PathBuf>,
     junit_path: Option<PathBuf>,
+    html_path: Option<PathBuf>,
     summary_only: bool,
 }
 
@@ -217,6 +219,7 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, CliError> {
     let mut preview_bytes: Option<u32> = None;
     let mut json_path: Option<PathBuf> = None;
     let mut junit_path: Option<PathBuf> = None;
+    let mut html_path: Option<PathBuf> = None;
     let mut summary_only = false;
     let mut inherit_process_env = false;
     let mut requests: Vec<String> = Vec::new();
@@ -303,6 +306,7 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, CliError> {
             }
             "--json" => parse_path_option(args, &mut index, &mut json_path, option)?,
             "--junit" => parse_path_option(args, &mut index, &mut junit_path, option)?,
+            "--html" => parse_path_option(args, &mut index, &mut html_path, option)?,
             "--summary-only" => {
                 if summary_only {
                     return Err(CliError::argument(
@@ -329,11 +333,20 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, CliError> {
         workspace.ok_or_else(|| CliError::argument("missing required option --workspace"))?;
     let collection_id =
         collection.ok_or_else(|| CliError::argument("missing required option --collection"))?;
-    if let (Some(json), Some(junit)) = (json_path.as_ref(), junit_path.as_ref()) {
-        if json == junit {
-            return Err(CliError::argument(
-                "--json and --junit cannot target the same path",
-            ));
+    let report_paths = [
+        ("--json", json_path.as_ref()),
+        ("--junit", junit_path.as_ref()),
+        ("--html", html_path.as_ref()),
+    ];
+    for (index, (left_name, left)) in report_paths.iter().enumerate() {
+        for (right_name, right) in report_paths.iter().skip(index + 1) {
+            if let (Some(left), Some(right)) = (left, right) {
+                if left == right {
+                    return Err(CliError::argument(format!(
+                        "{left_name} and {right_name} cannot target the same path"
+                    )));
+                }
+            }
         }
     }
 
@@ -377,6 +390,7 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, CliError> {
         secret_values,
         json_path,
         junit_path,
+        html_path,
         summary_only,
     })))
 }
@@ -649,7 +663,7 @@ pub fn run_with_io(
     };
 
     let mut report_failed = false;
-    if parsed.json_path.is_some() || parsed.junit_path.is_some() {
+    if parsed.json_path.is_some() || parsed.junit_path.is_some() || parsed.html_path.is_some() {
         let run_id = RunReport::new_run_id();
         let mut targets: Vec<(ReportFormat, &std::path::Path)> = Vec::new();
         if let Some(path) = parsed.json_path.as_deref() {
@@ -657,6 +671,9 @@ pub fn run_with_io(
         }
         if let Some(path) = parsed.junit_path.as_deref() {
             targets.push((ReportFormat::Junit, path));
+        }
+        if let Some(path) = parsed.html_path.as_deref() {
+            targets.push((ReportFormat::Html, path));
         }
         if let Err(error) = commit_run_report(
             &parsed.plan,

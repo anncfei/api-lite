@@ -452,6 +452,7 @@ export interface RunnerCancelled {
 export interface RunnerReportOptions {
   jsonPath: string | null;
   junitPath: string | null;
+  htmlPath: string | null;
 }
 
 /** Volatile, non-sensitive projection of one completed report boundary. */

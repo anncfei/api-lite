@@ -585,6 +585,78 @@ fn junit_maps_skipped_and_cancelled_and_escapes_text() {
 }
 
 #[test]
+fn html_report_is_self_contained_escaped_and_never_includes_response_previews() {
+    let scenario = scenario("REPORT-02");
+    let (_plan, result, _transport) = execute_fixture(&scenario);
+    let mut run = result;
+    let mut failed = run.cases[0].clone();
+    failed.case_id = "case-<script>alert('x')</script>".to_string();
+    failed.request_id = "request-<img src=x onerror=alert(1)>".to_string();
+    failed.reason = Some("reason & <tag> \"quoted\"".to_string());
+    failed.response_preview = Some(apilite_lib::runner::ResponsePreview {
+        bytes: 21,
+        text: "PREVIEW_SECRET_MARKER".to_string(),
+        truncated: false,
+    });
+    run.cases = vec![failed];
+    let plan = RunPlan {
+        collection_id: "collection-<b>&\"'".to_string(),
+        ..RunPlan::default()
+    };
+    let report = RunReport::from_result(&plan, &run, &RunReport::new_run_id(), START_MS);
+    let html =
+        String::from_utf8(report.to_html_bytes().expect("HTML renders")).expect("HTML is UTF-8");
+
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("Content-Security-Policy"));
+    assert!(html.contains("default-src &#39;none&#39;") || html.contains("default-src 'none'"));
+    assert!(html.contains("style-src 'unsafe-inline'"));
+    assert!(html.contains("collection-&lt;b&gt;&amp;&quot;&#39;"));
+    assert!(html.contains("case-&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+    assert!(html.contains("request-&lt;img src=x onerror=alert(1)&gt;"));
+    assert!(html.contains("reason &amp; &lt;tag&gt; &quot;quoted&quot;"));
+    assert!(!html.to_ascii_lowercase().contains("<script"));
+    assert!(!html.to_ascii_lowercase().contains("<img"));
+    assert!(!html.contains("PREVIEW_SECRET_MARKER"));
+    assert!(!html.contains("<link"));
+    assert!(!html.contains("<iframe"));
+    assert!(html.contains("<!doctype html>"));
+}
+
+#[test]
+fn oversized_html_is_rejected_before_any_target_is_written() {
+    let scenario = scenario("REPORT-01");
+    let (mut plan, result, _transport) = execute_fixture(&scenario);
+    plan.collection_id = "x".repeat(MAX_REPORT_BYTES + 1);
+    let report = RunReport::from_result(&plan, &result, &RunReport::new_run_id(), START_MS);
+    let error = report
+        .to_html_bytes()
+        .expect_err("over-limit HTML must fail, not truncate");
+    assert_eq!(error.code(), REPORT_WRITE_FAILED);
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let json_path = directory.path().join("report.json");
+    let html_path = directory.path().join("report.html");
+    let error = write_report_files(
+        &report,
+        &[
+            (ReportFormat::Json, json_path.as_path()),
+            (ReportFormat::Html, html_path.as_path()),
+        ],
+    )
+    .expect_err("HTML render failure must prevent every target");
+    assert_eq!(error.code(), REPORT_WRITE_FAILED);
+    assert!(!json_path.exists());
+    assert!(!html_path.exists());
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("read tempdir")
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn progress_events_follow_real_retry_bail_and_skip_lifecycle() {
     let scenario = flow_scenario("FLOW-04");
     let plan: RunPlan = serde_json::from_value(scenario.plan.clone()).expect("fixture plan");
@@ -984,6 +1056,8 @@ fn multi_target_switch_rolls_back_an_existing_file_when_a_later_target_fails() {
     let directory = tempfile::tempdir().expect("tempdir");
     let existing_json = directory.path().join("report.json");
     fs::write(&existing_json, b"original json").expect("seed original");
+    let existing_html = directory.path().join("report.html");
+    fs::write(&existing_html, b"original html").expect("seed original html");
     let blocked_xml = directory.path().join("report.xml");
     fs::create_dir(&blocked_xml).expect("directory destination blocks replacement");
 
@@ -992,6 +1066,7 @@ fn multi_target_switch_rolls_back_an_existing_file_when_a_later_target_fails() {
         &[
             (ReportFormat::Json, existing_json.as_path()),
             (ReportFormat::Junit, blocked_xml.as_path()),
+            (ReportFormat::Html, existing_html.as_path()),
         ],
     )
     .expect_err("directory destination must fail");
@@ -1000,12 +1075,16 @@ fn multi_target_switch_rolls_back_an_existing_file_when_a_later_target_fails() {
         fs::read(&existing_json).expect("original restored"),
         b"original json"
     );
+    assert_eq!(
+        fs::read(&existing_html).expect("original HTML restored"),
+        b"original html"
+    );
     assert!(blocked_xml.is_dir(), "the blocking directory is untouched");
     assert_eq!(
         fs::read_dir(directory.path())
             .expect("read tempdir")
             .count(),
-        2,
+        3,
         "no staged temporary or backup may remain after rollback"
     );
 }
@@ -1021,7 +1100,7 @@ fn duplicate_report_destination_is_rejected_before_writing() {
         &report,
         &[
             (ReportFormat::Json, path.as_path()),
-            (ReportFormat::Junit, path.as_path()),
+            (ReportFormat::Html, path.as_path()),
         ],
     )
     .expect_err("same path cannot be two report targets");

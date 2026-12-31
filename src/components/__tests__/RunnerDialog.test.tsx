@@ -287,7 +287,7 @@ describe("RunnerDialog", () => {
     expect(projected.collections.map((item) => item.id)).toEqual(["col-1", "col-2"]);
     expect(projected.collections[0].requests.map((item) => item.id)).toEqual(["req-1", "req-2"]);
     expect(projected.settings).toBeUndefined();
-    expect(backendMocks.runnerStart.mock.calls[0][2]).toEqual({ jsonPath: null, junitPath: null });
+    expect(backendMocks.runnerStart.mock.calls[0][2]).toEqual({ jsonPath: null, junitPath: null, htmlPath: null });
 
     expect(document.body.textContent).toContain("运行中");
     expect(document.body.textContent).toContain("开始用例：坏用例");
@@ -472,7 +472,8 @@ describe("RunnerDialog", () => {
     };
     backendMocks.pickSavePath
       .mockResolvedValueOnce("C:\\Reports\\run.json")
-      .mockResolvedValueOnce("C:\\Reports\\run.xml");
+      .mockResolvedValueOnce("C:\\Reports\\run.xml")
+      .mockResolvedValueOnce("C:\\Reports\\run.html");
     backendMocks.runnerStart.mockResolvedValue({ runId: "run-7" });
     backendMocks.runnerPoll.mockResolvedValue(completedSnapshot("run-7"));
     backendMocks.runnerHistory
@@ -483,12 +484,15 @@ describe("RunnerDialog", () => {
     const pickButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
       (item) => item.textContent?.trim() === "选择路径",
     );
-    expect(pickButtons).toHaveLength(2);
+    expect(pickButtons).toHaveLength(3);
     await act(async () => {
       pickButtons[0].click();
       await Promise.resolve();
       await Promise.resolve();
       pickButtons[1].click();
+      await Promise.resolve();
+      await Promise.resolve();
+      pickButtons[2].click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -500,8 +504,13 @@ describe("RunnerDialog", () => {
       defaultPath: "apilite-run.xml",
       filters: [{ name: "JUnit XML 报告", extensions: ["xml"] }],
     });
+    expect(backendMocks.pickSavePath).toHaveBeenNthCalledWith(3, {
+      defaultPath: "apilite-run.html",
+      filters: [{ name: "HTML 报告", extensions: ["html"] }],
+    });
     expect(document.body.textContent).toContain("C:\\Reports\\run.json");
     expect(document.body.textContent).toContain("C:\\Reports\\run.xml");
+    expect(document.body.textContent).toContain("C:\\Reports\\run.html");
 
     await act(async () => {
       button("开始运行").click();
@@ -513,10 +522,12 @@ describe("RunnerDialog", () => {
     expect(backendMocks.runnerStart.mock.calls[0][2]).toEqual({
       jsonPath: "C:\\Reports\\run.json",
       junitPath: "C:\\Reports\\run.xml",
+      htmlPath: "C:\\Reports\\run.html",
     });
     expect(document.body.textContent).toContain("报告已提交");
     expect(document.body.textContent).toContain("JSON C:\\Reports\\run.json");
     expect(document.body.textContent).toContain("JUnit C:\\Reports\\run.xml");
+    expect(document.body.textContent).toContain("HTML C:\\Reports\\run.html");
     expect(document.body.textContent).toContain("run-7");
     expect(document.body.textContent).toContain("通过 1/2");
     expect(document.body.textContent).toContain("最多 50 条");
@@ -564,7 +575,7 @@ describe("RunnerDialog", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(document.body.textContent).toContain("JSON 与 JUnit 报告不能写入同一个文件");
+    expect(document.body.textContent).toContain("三种报告不能写入同一个文件");
     expect(button("开始运行").disabled).toBe(true);
     await act(async () => {
       button("开始运行").click();

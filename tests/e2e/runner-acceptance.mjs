@@ -10,6 +10,7 @@ const reportSentinel = `REPORT_SENTINEL_${token}`;
 const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "apilite-runner-e2e-"));
 const goodJson = path.join(reportRoot, "success.json");
 const goodJunit = path.join(reportRoot, "success.xml");
+const goodHtml = path.join(reportRoot, "success.html");
 const existingJson = path.join(reportRoot, "existing.json");
 const missingJunit = path.join(reportRoot, "missing-dir", "failure.xml");
 
@@ -223,7 +224,7 @@ try {
   const startedReport = await invoke("runner_start", {
     plan,
     workspace,
-    reports: { jsonPath: goodJson, junitPath: goodJunit },
+    reports: { jsonPath: goodJson, junitPath: goodJunit, htmlPath: goodHtml },
   });
   const reportSnapshot = await waitForRun(startedReport.runId);
   const reportResult = reportSnapshot.result;
@@ -238,26 +239,31 @@ try {
   }
   const parsedReport = JSON.parse(fs.readFileSync(goodJson, "utf8"));
   const junitText = fs.readFileSync(goodJunit, "utf8");
+  const htmlText = fs.readFileSync(goodHtml, "utf8");
   if (parsedReport.runId !== startedReport.runId || parsedReport.status !== "passed" || parsedReport.cases?.length !== 1) {
     throw new Error(`Unexpected report JSON: ${JSON.stringify(parsedReport).slice(0, 800)}`);
   }
   if (!junitText.includes("<testsuites") || !junitText.includes("<testsuite") || !junitText.includes("passed")) {
     throw new Error("JUnit report did not contain the expected suite/status structure");
   }
-  for (const text of [JSON.stringify(parsedReport), junitText]) {
+  if (!htmlText.startsWith("<!doctype html>") || !htmlText.includes("Content-Security-Policy") || !htmlText.includes("运行 ID")) {
+    throw new Error("HTML report did not contain the expected self-contained structure");
+  }
+  if (htmlText.toLowerCase().includes("<script")) throw new Error("HTML report contains a script element");
+  for (const text of [JSON.stringify(parsedReport), junitText, htmlText]) {
     if (text.includes(reportSentinel)) throw new Error("Report files leaked the synthetic sentinel value");
   }
   const historyAfterReport = await waitForHistory(dialog, (history) => history[0]?.runId === startedReport.runId);
   if (historyAfterReport[0].status !== "passed" || historyAfterReport[0].exitCode !== 0) {
     throw new Error(`Report run missing from recent history: ${JSON.stringify(historyAfterReport[0])}`);
   }
-  console.log("Installed Tauri JSON/JUnit report write and commit: ok");
+  console.log("Installed Tauri JSON/JUnit/HTML report write and commit: ok");
 
   fs.writeFileSync(existingJson, `OLD_REPORT_SENTINEL_${token}`, "utf8");
   const startedFail = await invoke("runner_start", {
     plan,
     workspace,
-    reports: { jsonPath: existingJson, junitPath: missingJunit },
+    reports: { jsonPath: existingJson, junitPath: missingJunit, htmlPath: goodHtml },
   });
   const failSnapshot = await waitForRun(startedFail.runId);
   const failResult = failSnapshot.result;
@@ -281,7 +287,7 @@ try {
   const beforeDuplicateCount = historyAfterWriteFail.length;
   let duplicateRejected = false;
   try {
-    await invoke("runner_start", { plan, workspace, reports: { jsonPath: goodJson, junitPath: goodJson } });
+    await invoke("runner_start", { plan, workspace, reports: { jsonPath: goodJson, junitPath: goodJunit, htmlPath: goodJson } });
   } catch (error) {
     duplicateRejected = String(error).includes("runner_report_path_duplicate");
   }

@@ -4,10 +4,11 @@
 //! report contract and writes it to caller-chosen paths. It does not expose
 //! CLI/GUI commands, schedule runs or mutate any project store. Every report
 //! is rendered completely and bounded to `MAX_REPORT_BYTES` before any file is
-//! replaced; a failed write is reported and never leaves a truncated JSON/XML
-//! file or a temporary file behind.
+//! replaced; a failed write is reported and never leaves a truncated JSON/XML/
+//! HTML file or a temporary file behind.
 
 use std::collections::{HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -17,15 +18,16 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::runner::{
-    truncate_diagnostic, CapturePolicy, CaseResult, CaseStatus, FailurePolicy, RunPlan, RunResult,
-    RunStatus, RunSummary, RunWarning, Selection, Termination, MAX_DIAGNOSTIC_TEXT_BYTES,
+    truncate_diagnostic, CapturePolicy, CaseResult, CaseStatus, ErrorPhase, FailurePolicy, RunPlan,
+    RunResult, RunStatus, RunSummary, RunWarning, Selection, Termination,
+    MAX_DIAGNOSTIC_TEXT_BYTES,
 };
 
 /// Schema identifier carried by every JSON report.
 pub const REPORT_SCHEMA_VERSION: &str = "apilite.runner.report/v1";
 
-/// Hard bound for any rendered report (JSON or JUnit). A larger report is a
-/// write failure; it is never truncated into valid-looking JSON/XML.
+/// Hard bound for any rendered report (JSON, JUnit or HTML). A larger report is
+/// a write failure; it is never truncated into valid-looking output.
 pub const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Stable machine code used for serialization/size/path failures.
@@ -70,6 +72,7 @@ impl std::error::Error for ReportError {}
 pub enum ReportFormat {
     Json,
     Junit,
+    Html,
 }
 
 impl ReportFormat {
@@ -77,6 +80,7 @@ impl ReportFormat {
         match self {
             ReportFormat::Json => "json",
             ReportFormat::Junit => "junit",
+            ReportFormat::Html => "html",
         }
     }
 
@@ -84,6 +88,7 @@ impl ReportFormat {
         match self {
             ReportFormat::Json => "json",
             ReportFormat::Junit => "xml",
+            ReportFormat::Html => "html",
         }
     }
 }
@@ -242,7 +247,259 @@ impl RunReport {
         ensure_report_size("JUnit", xml.len())?;
         Ok(xml.into_bytes())
     }
+
+    /// Render a self-contained HTML report. Dynamic values are escaped, no
+    /// scripts or external resources are included, and response previews,
+    /// request headers/bodies, scripts and stack traces are never emitted.
+    /// The CSP meta tag blocks network and form activity in a browser.
+    pub fn to_html_bytes(&self) -> Result<Vec<u8>, ReportError> {
+        let mut html = String::with_capacity(4096 + self.cases.len().saturating_mul(768));
+        html.push_str(
+            "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+             <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n\
+             <meta name=\"referrer\" content=\"no-referrer\">\n\
+             <title>ApiLite Runner 运行报告</title>\n<style>\n",
+        );
+        html.push_str(HTML_STYLE);
+        html.push_str(
+            "</style>\n</head>\n<body>\n<main class=\"page\">\n<header class=\"hero\">\n\
+             <p class=\"eyebrow\">ApiLite Runner · 本地运行报告</p>\n<h1>运行",
+        );
+        let status = run_status_name(&self.status);
+        let _ = write!(
+            html,
+            " <span class=\"pill case-{status}\">{}</span></h1>\n<p class=\"lead\">运行 ID：<code>{}</code></p>\n",
+            html_escape(run_status_label(&self.status)),
+            html_escape(&self.run_id)
+        );
+        html.push_str("<dl class=\"meta-grid\">\n");
+        let _ = write!(
+            html,
+            "<div><dt>集合</dt><dd>{}</dd></div><div><dt>环境</dt><dd>{}</dd></div>",
+            html_escape(&self.plan.collection_id),
+            html_escape(self.plan.environment_id.as_deref().unwrap_or("—"))
+        );
+        let _ = write!(
+            html,
+            "<div><dt>退出码</dt><dd>{}</dd></div><div><dt>耗时</dt><dd>{} s</dd></div>",
+            self.exit_code,
+            format_seconds(self.duration_ms)
+        );
+        let _ = write!(
+            html,
+            "<div><dt>开始</dt><dd>{}</dd></div><div><dt>结束</dt><dd>{}</dd></div>",
+            html_escape(&self.started_at),
+            html_escape(&self.finished_at)
+        );
+        let _ = write!(
+            html,
+            "<div><dt>迭代</dt><dd>{}</dd></div><div><dt>并发</dt><dd>{}</dd></div>\n</dl>\n",
+            self.plan.iterations, self.plan.concurrency
+        );
+        html.push_str("</header>\n<section aria-labelledby=\"summary-heading\">\n<h2 id=\"summary-heading\">结果概览</h2>\n<div class=\"stats\">\n");
+        let summary = &self.summary;
+        let stats = [
+            ("总计", summary.total.to_string()),
+            ("通过", summary.passed.to_string()),
+            ("失败", summary.failed.to_string()),
+            ("错误", summary.error.to_string()),
+            ("跳过", summary.skipped.to_string()),
+            ("取消", summary.cancelled.to_string()),
+            (
+                "尝试 / 重试",
+                format!("{} / {}", summary.attempts, summary.retries),
+            ),
+            (
+                "断言 通过 / 总数",
+                format!(
+                    "{} / {}",
+                    summary.assertions.passed, summary.assertions.total
+                ),
+            ),
+        ];
+        for (label, value) in stats {
+            let _ = writeln!(
+                html,
+                "<div class=\"stat\"><span class=\"stat-value\">{}</span><span class=\"stat-label\">{}</span></div>",
+                html_escape(&value),
+                html_escape(label)
+            );
+        }
+        html.push_str("</div>\n</section>\n<section aria-labelledby=\"termination-heading\">\n<h2 id=\"termination-heading\">终止信息</h2>\n<div class=\"panel\">");
+        let _ = write!(
+            html,
+            "<p><strong>原因：</strong><code>{}</code></p>",
+            html_escape(&self.termination.reason)
+        );
+        if let Some(message) = self.termination.message.as_deref() {
+            let message = truncate_diagnostic(message, MAX_DIAGNOSTIC_TEXT_BYTES);
+            if !message.is_empty() {
+                let _ = write!(html, "<p class=\"detail\">{}</p>", html_escape(&message));
+            }
+        }
+        html.push_str("</div>\n</section>\n");
+
+        if !self.warnings.is_empty() {
+            let _ = write!(
+                html,
+                "<section aria-labelledby=\"warnings-heading\">\n<h2 id=\"warnings-heading\">警告 <span class=\"count\">{}</span></h2>\n<ul class=\"warnings\">\n",
+                self.warnings.len()
+            );
+            for warning in &self.warnings {
+                let message = truncate_diagnostic(&warning.message, MAX_DIAGNOSTIC_TEXT_BYTES);
+                let _ = writeln!(
+                    html,
+                    "<li><code>{}</code><span class=\"detail\">{}</span></li>",
+                    html_escape(&warning.code),
+                    html_escape(&message)
+                );
+            }
+            html.push_str("</ul>\n</section>\n");
+        }
+
+        let _ = write!(
+            html,
+            "<section aria-labelledby=\"cases-heading\">\n<h2 id=\"cases-heading\">用例 <span class=\"count\">{}</span></h2>\n",
+            self.cases.len()
+        );
+        if self.cases.is_empty() {
+            html.push_str("<p class=\"empty\">本次运行没有用例记录。</p>\n");
+        }
+        for case in &self.cases {
+            let case_status = case_status_name(&case.status);
+            let _ = write!(
+                html,
+                "<article class=\"case\">\n<header class=\"case-header\">\n<div><h3><code>{}</code></h3><p class=\"case-sub\"><code>{}</code> · 迭代 {} · 第 {} 次</p></div>\n<span class=\"pill case-{case_status}\">{}</span>\n</header>\n<dl class=\"meta-grid compact\">\n",
+                html_escape(&case.request_id),
+                html_escape(&case.case_id),
+                case.iteration,
+                case.occurrence,
+                html_escape(case_status_label(&case.status))
+            );
+            let _ = write!(
+                html,
+                "<div><dt>耗时</dt><dd>{} s</dd></div><div><dt>尝试 / 重试</dt><dd>{} / {}</dd></div>",
+                format_seconds(case.duration_ms),
+                case.attempts,
+                case.retries
+            );
+            let _ = write!(
+                html,
+                "<div><dt>迭代 / 序号</dt><dd>{} / {}</dd></div><div><dt>集合</dt><dd>{}</dd></div>\n</dl>\n",
+                case.iteration,
+                case.occurrence,
+                html_escape(&case.collection_id)
+            );
+            if let Some(reason) = case.reason.as_deref() {
+                let reason = truncate_diagnostic(reason, MAX_DIAGNOSTIC_TEXT_BYTES);
+                let _ = writeln!(
+                    html,
+                    "<p class=\"detail\"><strong>状态说明：</strong>{}</p>",
+                    html_escape(&reason)
+                );
+            }
+            if let Some(error) = case.error.as_ref() {
+                let message = error
+                    .message
+                    .as_deref()
+                    .map(|value| truncate_diagnostic(value, MAX_DIAGNOSTIC_TEXT_BYTES))
+                    .unwrap_or_default();
+                let _ = write!(
+                    html,
+                    "<div class=\"panel error-panel\"><strong>错误 <code>{}</code></strong><span class=\"detail\">阶段：{}</span>",
+                    html_escape(&error.code),
+                    html_escape(error_phase_name(error.phase))
+                );
+                if !message.is_empty() {
+                    let _ = write!(html, "<p class=\"detail\">{}</p>", html_escape(&message));
+                }
+                html.push_str("</div>\n");
+            }
+            if let Some(response) = case.response.as_ref() {
+                let _ = writeln!(
+                    html,
+                    "<div class=\"panel response-panel\"><strong>响应摘要</strong><p>HTTP {} · {} 字节</p><p class=\"detail mono\">SHA-256 {}</p></div>",
+                    response.status,
+                    response.bytes,
+                    html_escape(&response.sha256)
+                );
+            }
+            if !case.assertions.is_empty() {
+                html.push_str("<div class=\"table-wrap\"><table>\n<thead><tr><th scope=\"col\">断言</th><th scope=\"col\">状态</th><th scope=\"col\">详情</th></tr></thead>\n<tbody>\n");
+                for assertion in &case.assertions {
+                    let error = assertion
+                        .error
+                        .as_deref()
+                        .map(|value| truncate_diagnostic(value, MAX_DIAGNOSTIC_TEXT_BYTES))
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        html,
+                        "<tr><td><code>{}</code><br>{} </td><td><span class=\"pill {}\">{}</span></td><td class=\"detail\">{}</td></tr>",
+                        html_escape(&assertion.id),
+                        html_escape(&assertion.name),
+                        assertion_status_class(&assertion.status),
+                        html_escape(&assertion.status),
+                        html_escape(&error)
+                    );
+                }
+                html.push_str("</tbody>\n</table>\n</div>\n");
+            }
+            html.push_str("</article>\n");
+        }
+        html.push_str(
+            "</section>\n<footer>本报告由 ApiLite 在本地生成，不包含脚本、请求体或响应预览；页面不含脚本或外部资源。</footer>\n</main>\n</body>\n</html>\n",
+        );
+        ensure_report_size("HTML", html.len())?;
+        Ok(html.into_bytes())
+    }
 }
+
+const HTML_STYLE: &str = r#"
+:root { color-scheme: light; --ink: #1c2430; --muted: #5c6777; --line: #dce3ec; --bg: #f4f7fb; --card: #ffffff; --pass: #116b3a; --pass-bg: #e7f5ec; --fail: #a4262c; --fail-bg: #fdecec; --warn: #8a5200; --warn-bg: #fff4d9; --neutral: #39485c; --neutral-bg: #edf1f6; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif; }
+.page { max-width: 1100px; margin: 0 auto; padding: 32px 20px 48px; }
+.hero, .case, .panel, .stat, .empty { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.hero { padding: 24px 28px; border-top: 4px solid #2f6fbb; }
+.eyebrow { margin: 0 0 6px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 26px; }
+h2 { margin: 28px 0 12px; font-size: 18px; }
+h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.lead { margin: 0 0 16px; color: var(--muted); }
+code, .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
+.meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 18px; margin: 0; }
+.meta-grid div { min-width: 0; }
+dt { color: var(--muted); font-size: 12px; }
+dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.meta-grid.compact { margin: 12px 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.stat { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; }
+.stat-value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat-label { color: var(--muted); font-size: 12px; }
+.panel { padding: 12px 16px; margin: 8px 0; }
+.panel p { margin: 4px 0; }
+.pill { display: inline-block; flex: 0 0 auto; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--neutral); background: var(--neutral-bg); }
+.case-passed { color: var(--pass); background: var(--pass-bg); }
+.case-failed, .case-error { color: var(--fail); background: var(--fail-bg); }
+.case-cancelled, .case-skipped { color: var(--warn); background: var(--warn-bg); }
+.count { color: var(--muted); font-size: 13px; font-weight: 500; }
+.warnings { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.warnings li { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border: 1px solid #e7c979; border-radius: 8px; background: var(--warn-bg); }
+.detail { color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+.case { padding: 16px 18px; margin: 0 0 12px; }
+.case-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.case-sub { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.error-panel { border-left: 4px solid var(--fail); }
+.response-panel { border-left: 4px solid #2f6fbb; }
+.table-wrap { margin-top: 10px; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px 10px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-size: 12px; font-weight: 600; }
+.empty { padding: 18px; color: var(--muted); }
+footer { margin-top: 28px; color: var(--muted); font-size: 12px; text-align: center; }
+@media (max-width: 600px) { .page { padding: 18px 12px 32px; } .hero { padding: 18px; } .case-header { flex-direction: column; gap: 8px; } }
+"#;
 
 fn ensure_report_size(kind: &str, bytes: usize) -> Result<(), ReportError> {
     if bytes > MAX_REPORT_BYTES {
@@ -273,6 +530,78 @@ fn run_status_name(status: &RunStatus) -> &'static str {
         RunStatus::Cancelled => "cancelled",
         RunStatus::Error => "error",
     }
+}
+
+fn run_status_label(status: &RunStatus) -> &'static str {
+    match status {
+        RunStatus::Passed => "通过",
+        RunStatus::Failed => "失败",
+        RunStatus::Cancelled => "已取消",
+        RunStatus::Error => "错误",
+    }
+}
+
+fn case_status_name(status: &CaseStatus) -> &'static str {
+    match status {
+        CaseStatus::Passed => "passed",
+        CaseStatus::Failed => "failed",
+        CaseStatus::Error => "error",
+        CaseStatus::Skipped => "skipped",
+        CaseStatus::Cancelled => "cancelled",
+    }
+}
+
+fn case_status_label(status: &CaseStatus) -> &'static str {
+    match status {
+        CaseStatus::Passed => "通过",
+        CaseStatus::Failed => "失败",
+        CaseStatus::Error => "错误",
+        CaseStatus::Skipped => "已跳过",
+        CaseStatus::Cancelled => "已取消",
+    }
+}
+
+fn assertion_status_class(status: &str) -> &'static str {
+    match status {
+        "passed" => "case-passed",
+        "failed" => "case-failed",
+        _ => "pill-neutral",
+    }
+}
+
+fn error_phase_name(phase: ErrorPhase) -> &'static str {
+    match phase {
+        ErrorPhase::PreRequest => "pre_request",
+        ErrorPhase::Request => "request",
+        ErrorPhase::Tests => "tests",
+        ErrorPhase::Control => "control",
+        ErrorPhase::Report => "report",
+        ErrorPhase::Persistence => "persistence",
+    }
+}
+
+/// Escape text for HTML element/attribute contexts and drop C0/C1 control
+/// characters that are not HTML whitespace. All other Unicode is preserved.
+fn html_escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if !is_html_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn is_html_char(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r') || (ch >= ' ' && !('\u{7F}'..='\u{9F}').contains(&ch))
 }
 
 /// Child element(s) of one `<testcase>`. `None` means a passed case with an
@@ -493,6 +822,7 @@ pub fn write_report_files(
         let bytes = match format {
             ReportFormat::Json => report.to_json_bytes()?,
             ReportFormat::Junit => report.to_junit_bytes()?,
+            ReportFormat::Html => report.to_html_bytes()?,
         };
         rendered.push(bytes);
     }
