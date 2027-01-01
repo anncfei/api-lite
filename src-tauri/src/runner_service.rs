@@ -14,7 +14,9 @@ use std::thread::{self, JoinHandle};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::report::{commit_run_report, RecentRunHistory, RecentRunSummary, ReportFormat};
+use crate::report::{
+    commit_run_report, report_path_key, RecentRunHistory, RecentRunSummary, ReportFormat,
+};
 use crate::runner::{
     execute_plan_with_progress, validate_run_plan, RunPlan, RunResult, RunnerClock,
     RunnerTransport, SystemClock, WorkspaceSnapshot,
@@ -383,6 +385,7 @@ fn normalize_report_options(
     options: &RunnerReportOptions,
 ) -> Result<Vec<(ReportFormat, PathBuf)>, RunnerStartError> {
     let mut targets = Vec::with_capacity(3);
+    let mut keys: Vec<String> = Vec::with_capacity(3);
     for (format, path) in [
         (ReportFormat::Json, options.json_path.as_deref()),
         (ReportFormat::Junit, options.junit_path.as_deref()),
@@ -398,50 +401,22 @@ fn normalize_report_options(
                 "report destination path is empty",
             ));
         }
-        if Path::new(trimmed).file_name().is_none() {
-            return Err(RunnerStartError::new(
+        let key = report_path_key(Path::new(trimmed)).map_err(|_| {
+            RunnerStartError::new(
                 "runner_report_path_invalid",
                 "report destination must include a file name",
-            ));
-        }
-        if targets
-            .iter()
-            .any(|(_, existing): &(ReportFormat, PathBuf)| {
-                path_key(&existing.to_string_lossy()) == path_key(trimmed)
-            })
-        {
+            )
+        })?;
+        if keys.contains(&key) {
             return Err(RunnerStartError::new(
                 "runner_report_path_duplicate",
                 "report destinations must be distinct",
             ));
         }
+        keys.push(key);
         targets.push((format, PathBuf::from(trimmed)));
     }
     Ok(targets)
-}
-
-fn path_key(path: &str) -> String {
-    // Windows destinations are case-insensitive and accept either separator;
-    // lexical normalization catches equivalent spellings before the worker.
-    let normalized = path.trim().replace('/', "\\");
-    let prefix = if normalized.starts_with("\\\\") {
-        "\\\\"
-    } else if normalized.starts_with('\\') {
-        "\\"
-    } else {
-        ""
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in normalized.split('\\') {
-        match part {
-            "" | "." => {}
-            ".." if parts.len() > 1 && !parts.last().is_some_and(|p| p.ends_with(':')) => {
-                parts.pop();
-            }
-            _ => parts.push(part),
-        }
-    }
-    format!("{prefix}{}", parts.join("\\").to_lowercase())
 }
 
 fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

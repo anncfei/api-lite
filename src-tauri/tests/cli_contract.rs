@@ -447,3 +447,47 @@ fn summary_only_prints_exactly_the_two_summary_lines() {
     );
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn equivalent_windows_report_paths_are_rejected_before_execution() {
+    let directory = TempDir::new().expect("tempdir");
+    let workspace_path = write_workspace(&directory, &workspace("http://127.0.0.1:1", PASS_SCRIPT));
+    let json_path = directory.path().join("same-report.out");
+    let aliases = [
+        ("--html", "SAME-REPORT.OUT"),
+        ("--junit", "./same-report.out"),
+    ];
+    for (format_flag, alias) in aliases {
+        let extra = vec![
+            std::ffi::OsString::from("--collection"),
+            std::ffi::OsString::from("col-cli"),
+            std::ffi::OsString::from("--environment"),
+            std::ffi::OsString::from("env-cli"),
+            std::ffi::OsString::from("--json"),
+            json_path.clone().into_os_string(),
+            std::ffi::OsString::from(format_flag),
+            directory.path().join(alias).into_os_string(),
+        ];
+        let output = run(&workspace_path, &extra);
+
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "stderr: {}",
+            text(&output.stderr)
+        );
+        assert!(output.stdout.is_empty(), "stdout: {}", text(&output.stdout));
+        let stderr = text(&output.stderr);
+        assert!(stderr.starts_with("error[INVALID_ARGUMENT]: "), "{stderr}");
+        assert!(
+            stderr.contains("cannot target the same path"),
+            "stderr: {stderr}"
+        );
+        assert!(!json_path.exists());
+        assert!(
+            !directory.path().join("SAME-REPORT.OUT").exists(),
+            "equivalent alias must not be written on Windows"
+        );
+        assert_eq!(fs::read_dir(directory.path()).expect("tempdir").count(), 1);
+    }
+}

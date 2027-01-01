@@ -1114,3 +1114,41 @@ fn duplicate_report_destination_is_rejected_before_writing() {
         0
     );
 }
+
+#[test]
+fn equivalent_windows_report_path_aliases_are_rejected_before_writing() {
+    let scenario = scenario("REPORT-01");
+    let (plan, result, _transport) = execute_fixture(&scenario);
+    let report = RunReport::from_result(&plan, &result, "run-path-alias", START_MS);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let base = directory.path().join("same-report.out");
+    fs::write(&base, b"original report").expect("seed original report");
+
+    let aliases = [
+        directory.path().join("SAME-REPORT.OUT"),
+        directory.path().join(".").join("same-report.out"),
+    ];
+    for alias in aliases {
+        let error = write_report_files(
+            &report,
+            &[
+                (ReportFormat::Json, base.as_path()),
+                (ReportFormat::Html, alias.as_path()),
+            ],
+        )
+        .expect_err("lexically equivalent Windows aliases cannot be two report targets");
+        assert_eq!(error.code(), REPORT_WRITE_FAILED);
+        assert!(error.message().contains("more than once"));
+        assert_eq!(
+            fs::read(&base).expect("original report remains"),
+            b"original report"
+        );
+        assert_eq!(
+            fs::read_dir(directory.path())
+                .expect("read tempdir")
+                .count(),
+            1,
+            "rejected aliases must not leave staged or backup files"
+        );
+    }
+}

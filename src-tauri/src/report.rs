@@ -807,9 +807,9 @@ pub fn write_report_files(
     if targets.is_empty() {
         return Ok(());
     }
-    let mut seen: HashSet<PathBuf> = HashSet::with_capacity(targets.len());
+    let mut seen: HashSet<String> = HashSet::with_capacity(targets.len());
     for (_, path) in targets {
-        let key = destination_key(path).map_err(|error| target_error(path, &error))?;
+        let key = report_path_key(path).map_err(|error| target_error(path, &error))?;
         if !seen.insert(key) {
             return Err(ReportError::new(format!(
                 "report destination {} is requested more than once",
@@ -927,19 +927,50 @@ fn target_error(path: &Path, error: &io::Error) -> ReportError {
     ))
 }
 
-fn destination_key(path: &Path) -> io::Result<PathBuf> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+/// Windows-oriented identity key for a report destination. The parent is
+/// canonicalized when it exists so directory aliases compare equal; the final
+/// filename stays unresolved because reports create/replace it. Separators,
+/// `.`/`..` components and case are normalized. Hardlinks and alternate names
+/// for an already-existing file are intentionally outside this lexical check.
+pub fn report_path_key(path: &Path) -> io::Result<String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "report destination path is empty",
+        ));
+    }
     let file_name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "report destination has no file name",
         )
     })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-    Ok(parent.join(file_name))
+    let combined = parent.join(file_name);
+    let normalized = combined.to_string_lossy().replace('/', "\\");
+    let prefix = if normalized.starts_with("\\\\") {
+        "\\\\"
+    } else if normalized.starts_with('\\') {
+        "\\"
+    } else {
+        ""
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in normalized.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." if parts.len() > 1 && !parts.last().is_some_and(|part| part.ends_with(':')) => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    Ok(format!("{prefix}{}", parts.join("\\").to_lowercase()))
 }
 
 fn sibling_path(path: &Path, suffix: &str) -> io::Result<PathBuf> {

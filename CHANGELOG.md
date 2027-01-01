@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2027-01-02
+
+- **统一 Windows 报告目标等价路径校验（2027-01-02）**：新增 `report::report_path_key`，在父目录可解析时 canonicalize 父目录，再统一分隔符、大小写并折叠 `.`/`..` 词法别名；CLI 的 `--json`/`--junit`/`--html` 参数校验、`runner_service::start_with_reports` 与最终报告写盘共同复用该键。此前 CLI 只比较 `PathBuf`，桌面服务却使用词法归一，导致 Windows 上 `--json same-report.out --html SAME-REPORT.OUT`（或 `/./` 别名）可能在 CLI 中通过前置检查并尝试执行；现在 CLI 以退出码 2 在读取工作区/发送请求前拒绝，服务仍以 `runner_report_duplicate` 拒绝且不占用运行，最终写盘层也不会让同一次运行的多个目标覆盖同一文件。硬链接或同一已存在文件的其它名称不在此词法校验范围内；仅解析父目录的真实路径，不会创建报告。新增报告契约与 CLI 契约回归各 1 项；不新增依赖、不改数据库 schema、Runner 执行语义、报告格式或发布/签名配置。本地 `npm run verify`：Web **136/136**、Rust **179**（127 单测 + 15 内核 + 7 CLI + 6 请求构造 + 17 报告/进度 + 7 服务），合计 **315**；加既有安装 E2E 16 项共 **331**。
+
 ## [0.3.1] - 2027-01-01
 
 - **HTML 报告、CLI `--html` 与三分支报告提交（2027-01-01）**：在共享报告模块新增自包含 HTML 报告；`apilite-cli run --html <path>` 与桌面 Runner 的 HTML 保存路径复用同一写出边界。JSON/JUnit 的目标、回滚与错误语义保持不变，新增可选 `htmlPath` / `html_path` 后，同一运行的 JSON、JUnit、HTML 目标必须在开始前互不相同（Windows 词法等价路径拒绝），写入在终态可观察前提交，任一目标失败则恢复所有已存在目标并返回 `reportCommitted=false`、`status=error`、退出码 4。HTML 无脚本、无外部资源、响应式布局并内联样式，声明 `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'` 的 CSP；所有动态文本转义并剔除非法控制字符，只呈现既有报告中的脱敏/截断元数据、用例、断言和响应摘要，不呈现响应预览、请求头/请求体、脚本源码或原始错误；仍受 16 MiB 报告上限约束。桌面 Runner 增加第三个原生保存目标与重复路径提示，CLI、服务、报告契约和真实安装包 E2E 脚本同步覆盖三格式。版本号同步为 `0.3.1`；不改数据库 schema、依赖、Runner 执行语义、脚本持久化、报告 JSON/JUnit 字段。本地 `npm run verify` 通过：Web **136/136**（19 文件）、Rust **177**（127 单测 + 15 内核 + 6 CLI + 6 请求构造 + 16 报告/进度 + 7 服务契约），合计 **313**；fmt 与 clippy（`-D warnings`）通过。
