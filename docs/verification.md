@@ -3,11 +3,11 @@
 日期：2026-12-16
 环境：Windows 11 x64、WebView2 159、Rust 1.94.0、Tauri 2.13.0
 
-## v0.3.2（候选）：Windows 报告目标等价路径统一校验
+## 正式版本：v0.3.2 Windows 报告目标等价路径统一校验
 
 日期：2027-01-02（Asia/Shanghai）
 
-状态：**本地源码门禁通过，待 PR/CI 与发布验收后回填最终产物和安装结果**。
+状态：**已发布**。PR #28 合并提交 `0ebc69dd97667feee17a29831d30b4af187b324d`，PR CI run `53171178739` / job `164653468387` 全绿（8m28s）；annotated tag `v0.3.2`（tag 对象 `244a683d29c5eb04ffaa0cd65123c8a1100db031`）指向该提交。tag 后最终构建、静默安装、旧桌面与 Runner E2E、GitHub Release 上传及公开资产核对均已完成；Release 非草稿、非预发布。
 
 | 项目 | 结果 |
 | --- | --- |
@@ -15,6 +15,9 @@
 | 缺陷复现与修复证据 | 修复前两个新回归测试真实失败：报告写盘返回 `Ok(())` 并写坏同一别名目标；CLI 以退出码 1 尝试网络请求而不是退出码 2 参数拒绝。修复后报告与 CLI 回归通过；最多只覆盖路径词法/父目录别名，不解析硬链接或已存在文件的其它名称 |
 | 自动化门禁 | `npm run verify` exit 0：Web **136/136**（19 文件）；Rust **179**（127 单测 + 15 内核 + 7 CLI + 6 请求构造 + 17 报告/进度 + 7 服务），合计 **315**；TypeScript 与 Vite 生产构建通过；`cargo fmt --check` 通过；`RUSTFLAGS=-Dwarnings` 下 `cargo clippy --all-targets` 通过；`git diff --check` 通过 |
 | 新增覆盖 | `runner_report_contract.rs` 新增大小写与 `./` 别名的写盘拒绝并保持原目标/目录不变；`cli_contract.rs` 新增大小写与 `/./` 别名在不可达网络请求前返回 `INVALID_ARGUMENT`/退出码 2、无文件残留；服务原有等价别名测试继续通过 |
+| 实机验收 | 最终安装包静默安装 exit 0，`D:\softs\ApiLite\apilite.exe` 的 `ProductVersion`/`FileVersion` 均为 0.3.2（23,638,528 B，SHA-256 `DFA82205279848BC04CDA2D6D6EB1B515A1477B97609A3F977E9339CAB1876DB`）；已安装应用上 `npm run test:e2e`（`E2E_OK`，16 条旧桌面链路）与 `npm run test:e2e:runner`（`RUNNER_E2E_OK`，6 组）通过：Runner 真实通过/断言失败/取消、Tauri JSON/JUnit/HTML 三目标写入、哨兵无泄漏、报告写失败恢复旧目标、重复目标前置拒绝与最近运行刷新 |
+| 最终发布产物 | `ApiLite_0.3.2_x64-setup.exe`：**9,807,561 B（9.35 MiB）**，SHA-256 `14AFF316DE0583791FB018D1FEF3A4290F4E5089A8568ED4133B4D3F68BACCA6`；`.sig` 436 B，SHA-256 `172031E20A2E2E68127C52DA355FAB59D2C0641ED41A6B113DD20B93DEFD9E12`；`apilite-cli.exe`：**8,987,648 B**，SHA-256 `BD321DAE2D711CBCBC83B4109AADB7194CA6F512E38715A191CEBB9312FB60D6`；`latest.json` 2,127 B，SHA-256 `662B1731474442B6A8CEFD01F56456FBA21F3D3C7FF05C73644DB4A7D2C22192`；`SHA256SUMS` 178 B |
+| Release 与公开核对 | [GitHub Release v0.3.2](https://github.com/anncfei/api-lite/releases/tag/v0.3.2) 非草稿/非预发布，5 个资产均 `uploaded`；从 GitHub Release 重新下载安装包、签名、CLI、`latest.json` 与 `SHA256SUMS`，五者 SHA-256 与本地最终产物一致；公开 `latest.json` 为 `version=0.3.2`（`pub_date=2027-01-01T17:22:16Z`），GitHub 资产 digest 与最终构建一致。前述 16 条旧桌面 E2E + 6 组 Runner E2E 均在**最终**安装包上执行 |
 | 边界 | 不新增依赖、不改数据库 schema、Runner 执行/报告格式或签名/发布配置；不实现硬链接/文件 ID 等价检测 |
 
 ## 正式版本：v0.3.1 HTML 报告、CLI --html 与三分支报告提交
