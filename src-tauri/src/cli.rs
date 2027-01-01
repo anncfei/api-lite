@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use futures_util::StreamExt;
@@ -16,7 +16,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio_util::sync::CancellationToken;
 
 use crate::privacy::scrub_secret_text;
-use crate::report::{commit_run_report, ReportFormat, RunReport};
+use crate::report::{commit_run_report, report_path_key, ReportFormat, RunReport};
 use crate::runner::{
     execute_plan, AttemptMeta, CapturePolicy, ConfigError, FailurePolicy, HeaderPair, RunPlan,
     RunResult, RunStatus, RunnerClock, RunnerRequest, RunnerTransport, Selection, SelectionMode,
@@ -333,21 +333,24 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, CliError> {
         workspace.ok_or_else(|| CliError::argument("missing required option --workspace"))?;
     let collection_id =
         collection.ok_or_else(|| CliError::argument("missing required option --collection"))?;
-    let report_paths = [
-        ("--json", json_path.as_ref()),
-        ("--junit", junit_path.as_ref()),
-        ("--html", html_path.as_ref()),
-    ];
-    for (index, (left_name, left)) in report_paths.iter().enumerate() {
-        for (right_name, right) in report_paths.iter().skip(index + 1) {
-            if let (Some(left), Some(right)) = (left, right) {
-                if left == right {
-                    return Err(CliError::argument(format!(
-                        "{left_name} and {right_name} cannot target the same path"
-                    )));
-                }
-            }
+    let mut report_keys: Vec<(&str, String)> = Vec::with_capacity(3);
+    for (name, path) in [
+        ("--json", json_path.as_deref()),
+        ("--junit", junit_path.as_deref()),
+        ("--html", html_path.as_deref()),
+    ] {
+        let Some(path) = path else {
+            continue;
+        };
+        let key = report_path_key(Path::new(path)).map_err(|_| {
+            CliError::argument(format!("{name} must target a path with a file name"))
+        })?;
+        if let Some((previous, _)) = report_keys.iter().find(|(_, existing)| existing == &key) {
+            return Err(CliError::argument(format!(
+                "{previous} and {name} cannot target the same path"
+            )));
         }
+        report_keys.push((name, key));
     }
 
     let mut runtime_variables = BTreeMap::new();

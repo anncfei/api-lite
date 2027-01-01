@@ -122,7 +122,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --bin apilite-cli
 
 `--workspace` 接受 Rust 内核的 `WorkspaceSnapshot` JSON 文件或 `-`（stdin），不是 Postman 导出文件。可用 `--environment`、可重复的 `--request`、`--iterations`、`--failure-policy`、`--max-attempts`、`--delay-ms`、`--run-timeout-ms`、`--capture`、`--preview-bytes`、`--var KEY=VALUE`、`--inherit-process-env`、`--summary-only` 控制运行和输出；完整选项以 `apilite-cli run --help` 为准。退出码沿用 0 通过、1 断言/请求失败、2 用法/加载/配置错误、3 取消、4 内部/报告写入失败，优先级以 [ADR-0005](docs/decisions/runner.md) 为准。
 
-stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、请求头或脚本源码；`--json` / `--junit` / `--html` 写脱敏报告，三种目标必须互不相同。HTML 为无脚本/外链的自包含只读摘要，只呈现与 JSON 报告相同的既有脱敏字段（不含响应预览），并受 16 MiB 报告上限约束。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、不持久化脚本变量；`--inherit-process-env` 是显式 opt-in。
+stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、请求头或脚本源码；`--json` / `--junit` / `--html` 写脱敏报告，三种目标必须互不相同（Windows 大小写、斜杠/反斜杠与 `.`/`..` 词法等价别名在 CLI 参数阶段、Runner 开始前和最终报告写盘边界均被拒绝）。HTML 为无脚本/外链的自包含只读摘要，只呈现与 JSON 报告相同的既有脱敏字段（不含响应预览），并受 16 MiB 报告上限约束。默认不继承进程环境变量、不读取系统代理/Cookie/凭据、不跟随重定向、不持久化脚本变量；`--inherit-process-env` 是显式 opt-in。
 
 桌面端提供按需加载的 Runner 对话框，命令 `runner_start` / `runner_poll` / `runner_cancel` / `runner_history` 复用共享内核与有界进度，进程内同一时间最多一个运行，忙时返回 `runner_busy`，取消只设置协作令牌，终态后替换运行会使旧 `runId` 失效，worker panic 收敛为稳定失败。窗口关闭与进程退出会请求取消在途运行。从命令面板打开“运行集合”或“Runner 批量运行”后，可按集合、环境、已保存请求、迭代、失败策略、最大尝试、重试间隔、超时和捕获策略发起运行，查看进度、取消与终态结果；并发固定为 1。可通过原生保存对话框为本轮运行选择 JSON/JUnit/HTML 报告目标，三个目标必须互不相同；报告在终态前提交，写失败会以 `reportCommitted=false`、`status=error`/退出码 4 明确展示且不替换任何原有目标；弹窗底部展示当前进程最近 50 条运行摘要。HTML 是自包含的只读摘要（无脚本/外链，只含既有脱敏字段与响应摘要，不含响应预览），不是在线查看服务。**结果正文与最近摘要仅保存在当前进程内存，不写数据库、跨进程历史或脚本变量；** `persistScriptWrites` 持久化仍未接入。文件上传/multipart/二进制/GraphQL body 与 OAuth2 等请求构造仍显式拒绝。
 
@@ -142,7 +142,7 @@ stdout 只输出有界的脱敏用例状态和汇总，不输出响应正文、�
 
 ```powershell
 npm run test:web       # 136 个前端单测（request/variables/store/actions/curl/codegen/隐私/历史展示/弹窗/快捷键/命令面板/Runner 契约夹具/工作区投影/Runner 对话框）
-npm run test:rust      # 127 个 Rust 单测 + 15 个 Runner 内核契约 + 6 个 CLI 契约 + 6 个请求构造契约 + 16 个报告/进度契约 + 7 个 Runner 服务契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI/服务适配器）
+npm run test:rust      # 127 个 Rust 单测 + 15 个 Runner 内核契约 + 7 个 CLI 契约 + 6 个请求构造契约 + 17 个报告/进度契约 + 7 个 Runner 服务契约集成测试（HTTP/WS/脚本/DPAPI/存储迁移/脱敏/路径/备份/内核/请求构造/报告/CLI/服务适配器）
 # 另开一个带 CDP 的 app：
 #   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'; npm run dev
 #   若当前 WebView2 忽略该变量，可临时在 src-tauri/tauri.conf.json 的 main 窗口加入
